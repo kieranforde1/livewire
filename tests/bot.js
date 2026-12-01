@@ -3,7 +3,7 @@
 // re-lays busy cables and resets tripped breakers. Load it in the page, then
 // call livewireRun(mapIndex, days).
 (function () {
-  const PRIORITY = ['20 cable', 'Battery', 'Coal plant', 'surge', 'Interconnector', 'Sea cable', 'Underground'];
+  const PRIORITY = ['grant', '20 cable', 'Battery', 'Coal plant', 'surge', 'Interconnector', 'Sea cable', 'Underground'];
 
   function makeBot(w, opts) {
     const o = Object.assign({ reinforce: true, resetAfter: 1.5 }, opts);
@@ -56,7 +56,7 @@
     function wire(from, targets) {
       const p = path(from, targets);
       if (!p) return false;
-      if (p.length - 1 > G().res.cable) return false;
+      if (G().budget ? (p.length - 1) * 4 > G().money : p.length - 1 > G().res.cable) return false;
       const st = w.newStroke();
       let ok = true;
       for (let k = 0; k < p.length - 1; k++) {
@@ -116,8 +116,16 @@
         if (!c.towns.length || c.gens.some((x) => x.type !== 'battery') || !powered.size) continue;
         for (const n of c.nodes) if (!g.occ[n] || g.occ[n].kind === 'town') { if (wire(n, powered)) return; break; }
       }
-      for (const type of ['coal', 'wind', 'solar', 'battery'].filter((x) => !(o.skip || []).includes(x))) {
-        if (g.res[type] < 1) continue;
+      const lateDay = w.dayPhase() > 0.7 || w.dayPhase() < 0.25;
+      const order = g.budget && lateDay ? ['battery', 'coal', 'wind', 'solar'] : ['coal', 'wind', 'solar', 'battery'];
+      const wanted = () => {
+        if (!g.budget) return true;
+        let make = 0;
+        for (const x of g.gens) if (x.type !== 'battery' && g.adj[x.i].size) make += x.type === 'coal' ? 8 : x.type === 'wind' ? 8 * x.site * 0.5 : 0;
+        return g.delivered < g.demand * 0.98 || make < g.demand * 1.1;
+      };
+      for (const type of order.filter((x) => !(o.skip || []).includes(x))) {
+        if (g.budget ? !w.hasStation(type) || g.money < w.PRICE[type] + 30 || !wanted() : g.res[type] < 1) continue;
         const t = neediest();
         if (!t) break;
         const i = spotNear(type, t);
@@ -130,7 +138,7 @@
       }
       if (o.reinforce) {
         const hot = [...g.edges.values()].filter((e) => e.kind !== 'link' && e.load > 0.8 && e.lvl < 3).sort((a, b) => b.load - a.load);
-        for (const e of hot.slice(0, 3)) { if (g.res.cable < 2) break; w.tryConnect(e.a, e.b, w.newStroke()); }
+        for (const e of hot.slice(0, 3)) { if (g.budget ? g.money < 20 : g.res.cable < 2) break; w.tryConnect(e.a, e.b, w.newStroke()); }
       }
       if (g.res.guard > 0) {
         const e = [...g.edges.values()].filter((x) => x.load > 1).sort((a, b) => b.load - a.load)[0];
@@ -158,6 +166,7 @@
       localStorage.setItem('livewire-seen-help-v2', '1');
       localStorage.setItem('livewire-mech-v2', JSON.stringify({ solar: 1, wind: 1, battery: 1, trip: 1, evening: 1, link: 1, guard: 1, burn: 1, loss: 1, homes: 1, peak: 1 }));
     } catch (e) { /* storage unavailable */ }
+    w.setBudget(!!(opts && opts.budget));
     w.startNew(w.MAPS[m]);
     document.querySelectorAll('.screen').forEach((s) => s.classList.remove('show'));
     const bot = makeBot(w, opts);
@@ -190,7 +199,7 @@
       map: g.map.name, over: g.over, day: g.day, score: Math.floor(g.score), target: g.map.target, targetDay,
       towns: g.towns.filter((t) => !t.home).length, homes: g.towns.filter((t) => t.home).length, peaksHeld: g.peaksHeld || 0, homesLost: g.homesLost || 0, gens: g.gens.reduce((c, x) => { c[x.type] = (c[x.type] || 0) + 1; return c; }, {}),
       trips: g.trips_total, burnt: g.burnt_total, longestCascade: maxCascade, shortSecs: Math.round(shortSecs), minRatio: +minRatio.toFixed(2),
-      cableLeft: g.res.cable, edges: g.edges.size, strands: [...g.edges.values()].reduce((s, e) => s + (e.kind === 'link' ? 0 : e.lvl), 0),
+      cableLeft: g.res.cable, money: Math.floor(g.money || 0), edges: g.edges.size, strands: [...g.edges.values()].reduce((s, e) => s + (e.kind === 'link' ? 0 : e.lvl), 0),
       log: opts && opts.log ? log : undefined,
     };
   };

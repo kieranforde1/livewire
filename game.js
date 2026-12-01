@@ -61,6 +61,30 @@
     battery: { max: 5, name: 'battery', plural: 'batteries', store: 120 },
   };
   const GEN_TYPES = ['coal', 'solar', 'wind', 'battery'];
+
+  // Money budget (a prototype you switch on in the menu): power delivered
+  // earns money, and cable, strands and power stations all cost money, so
+  // building out and strengthening the grid compete for the same pot.
+  const BUDGET_KEY = 'livewire-budget';
+  const PRICE = { land: 4, sea: 12, under: 12, coal: 90, solar: 60, wind: 70, battery: 80 };
+  const MONEY_START = 260;
+  const INCOME = 0.6;           // £ per MWh delivered
+  const FUEL = 0.15;            // £ per MWh a coal plant makes
+  const SALVAGE = 0.5;          // share you get back for erasing cable or selling a station
+  const GRANT = 150;
+  let budgetOn = false;
+  try { budgetOn = localStorage.getItem(BUDGET_KEY) === '1'; } catch (e) { /* storage unavailable */ }
+  const money = (n) => `£${Math.floor(n).toLocaleString('en-GB')}`;
+  const tileCost = (kind) => PRICE[kind] || PRICE.land;
+  function canPayTile(kind) { return G.budget ? G.money >= tileCost(kind) : G.res.cable >= 1; }
+  function spend(n) { G.money -= n; G.spent += n; }
+  function payTile(kind) { if (G.budget) spend(tileCost(kind)); else G.res.cable--; }
+  function refundTiles(kind, n, share) { if (G.budget) spend(-tileCost(kind) * n * share); else G.res.cable += n; }
+  function unlocked(type) {
+    const d = G.day, m = G.map;
+    return type === 'coal' || (type === 'solar' && d >= m.solarDay) || (type === 'wind' && d >= m.windDay) || (type === 'battery' && d > m.solarDay);
+  }
+  function hasStation(type) { return G.budget ? unlocked(type) && G.money >= PRICE[type] : G.res[type] >= 1; }
   const SAVE_KEY = 'livewire-save-v4';
   const PROGRESS_KEY = 'livewire-progress-v2';
   const SEEN_HELP_KEY = 'livewire-seen-help-v2';
@@ -156,6 +180,8 @@
     G.res.sea = map.sea;
     G.res.under = map.under;
     G.res.coal = 2;
+    G.budget = budgetOn;
+    if (G.budget) { G.money = MONEY_START; G.res.cable = 0; G.res.coal = 0; }
     genTerrain(map, portrait);
     const bw = portrait ? 10 : 15;
     const bh = portrait ? 15 : 10;
@@ -206,6 +232,7 @@
       chain: 0, chainT: -99, trips_total: 0, burnt_total: 0, longestChain: 0,
       scorch: [],      // burned-out cables, drawn as scorch marks for a while
       losses: 0,
+      budget: false, money: 0, spent: 0,
       wind: 0.6, windTarget: 0.6, windT: 15,
       supply: 0, demand: 0, delivered: 0,
       saveT: 0,
@@ -485,7 +512,8 @@
   }
 
   function placeGen(type, i) {
-    if (G.res[type] < 1) return 'none';
+    if (G.budget && !unlocked(type)) return 'unavailable';
+    if (!hasStation(type)) return G.budget ? 'money' : 'none';
     const r = placeCheck(type, i);
     if (r !== 'ok') return r;
     const g = {
@@ -495,7 +523,7 @@
     G.occ[i] = { kind: 'gen', g };
     G.deco[i] = 0;
     G.gens.push(g);
-    G.res[type]--;
+    if (G.budget) spend(PRICE[type]); else G.res[type]--;
     G.owned[type] = true;
     G.uver++;
     graphChanged();
@@ -506,7 +534,7 @@
   function removeGen(g) {
     G.occ[g.i] = null;
     G.gens = G.gens.filter((x) => x !== g);
-    G.res[g.type]++;
+    if (G.budget) spend(-PRICE[g.type] * SALVAGE); else G.res[g.type]++;
     G.uver++;
     graphChanged();
   }
@@ -593,7 +621,7 @@
     return !!other && other.kind !== 'link';
   }
 
-  function newStroke() { return { run: null, touched: new Set(), warned: false, res0: G ? { ...G.res } : null, strands: 0 }; }
+  function newStroke() { return { run: null, touched: new Set(), warned: false, res0: G ? { ...G.res } : null, spent0: G ? G.spent : 0, strands: 0 }; }
 
   // Lay one step of cable from a to b. Drawing along a cable that's already
   // there adds a strand to it instead.
@@ -607,10 +635,10 @@
       if (ex.kind === 'link' || st.touched.has(ex)) return 'ok';
       st.touched.add(ex);
       if (ex.lvl >= MAX_STRANDS) return 'max';
-      if (G.res.cable < 1) return 'cable';
+      if (!canPayTile(ex.kind)) return G.budget ? 'money' : 'cable';
       ex.lvl++;
       st.strands++;
-      G.res.cable--;
+      payTile(ex.kind);
       G.uver++;
       G.fx.push({ type: 'strand', x: (tx(a) + tx(b)) / 2 + 0.5, y: (ty(a) + ty(b)) / 2 + 0.5, t: 0 });
       graphChanged();
@@ -630,8 +658,8 @@
     if (ra || rb) {
       if (!ra) {
         const tk = terrainOf(b);
-        if (G.res[tk] < 1) return tk;
-        if (G.res.cable < 1) return 'cable';
+        if (!G.budget && G.res[tk] < 1) return tk;
+        if (!canPayTile(tk)) return G.budget ? 'money' : 'cable';
         st.run = { id: G.nextId++, kind: tk, len: 1, edges: [], open: true, last: a };
       } else {
         if (!st.run || !st.run.open || st.run.last !== a) return 'bad';
@@ -644,9 +672,9 @@
       kind = st.run.kind;
       run = st.run.id;
     }
-    if (G.res.cable < 1) return 'cable';
+    if (!canPayTile(kind)) return G.budget ? 'money' : 'cable';
     const e = addEdge(a, b, kind, 1, run);
-    G.res.cable--;
+    payTile(kind);
     G.uver++;
     st.touched.add(e);
     if (run) {
@@ -654,7 +682,7 @@
       st.run.last = b;
       if (!rb) {
         st.run.open = false;
-        G.res[st.run.kind]--;
+        if (!G.budget) G.res[st.run.kind]--;
         G.runs.set(run, st.run.kind);
         st.run = null;
       }
@@ -666,7 +694,7 @@
   // A sea or underground cable left unfinished at the end of a drag is taken back up.
   function endStroke(st) {
     if (st && st.run && st.run.open) {
-      for (const e of st.run.edges) { removeEdge(e); G.res.cable += e.lvl; }
+      for (const e of st.run.edges) { removeEdge(e); refundTiles(e.kind, e.lvl, 1); }
       st.run = null;
       graphChanged();
     }
@@ -677,12 +705,12 @@
       if (G.edges.get(ekey(x.a, x.b)) === x) removeEdge(x);
       G.trips = G.trips.filter((t) => t.e !== x);
       if (x.kind === 'link') G.res.link++;
-      else G.res.cable += x.lvl;
+      else refundTiles(x.kind, x.lvl, SALVAGE);
     };
     if (e.run) {
       for (const x of allEdges().filter((y) => y.run === e.run)) drop(x);
       const kind = G.runs.get(e.run);
-      if (kind) { G.res[kind]++; G.runs.delete(e.run); }
+      if (kind) { if (!G.budget) G.res[kind]++; G.runs.delete(e.run); }
     } else drop(e);
   }
 
@@ -735,7 +763,7 @@
   function autoWire(i) {
     const p = autoWirePath(i);
     if (!p) return 'none';
-    if (p.length - 1 > G.res.cable) return 'cable';
+    if (G.budget ? (p.length - 1) * PRICE.land > G.money : p.length - 1 > G.res.cable) return 'cable';
     const st = newStroke();
     for (let k = 0; k < p.length - 1; k++) if (tryConnect(p[k], p[k + 1], st) !== 'ok') break;
     endStroke(st);
@@ -754,7 +782,7 @@
     if (r === 'ok-cable') toast('Built, but there isn’t enough cable to connect it yet.');
     else if (r === 'ok-none') toast('Built. Nothing is close enough to connect to, so drag a cable to a grid.');
     else if (r !== 'ok') { feedback(r); return false; }
-    if (G.res[type] <= 0 && tool === type) setTool('cable');
+    if (!hasStation(type) && tool === type) setTool("cable");
     return true;
   }
 
@@ -1093,7 +1121,13 @@
     }
     G.delivered = delivered;
     updatePeak();
-    G.score += (delivered * dt * 24) / DAY_LEN;
+    const mwh = (delivered * dt * 24) / DAY_LEN;
+    G.score += mwh;
+    if (G.budget) {
+      let coal = 0;
+      for (const g of G.gens) if (g.type === 'coal') coal += g.out;
+      G.money += mwh * INCOME - ((coal * dt * 24) / DAY_LEN) * FUEL;
+    }
     if (!G.targetHit && !modal && G.score >= G.map.target) {
       G.targetHit = true;
       onTargetReached();
@@ -1131,6 +1165,7 @@
       const n = G.gens.filter((g) => g.type === 'solar' && G.adj[g.i].size).length;
       if (n) { G.duskWarn = G.day; toast(`Sunset soon. ${n} solar ${n === 1 ? 'farm stops' : 'farms stop'} just as the evening peak arrives.`); }
     }
+    if (G.budget && G.time > 2) mechTip('budget', `Money budget is on. Power you deliver earns ${money(INCOME * 10)} per 10 MWh, and coal burns some of it as fuel. Cable costs ${money(PRICE.land)} a tile, more over water or through hills, and each power station has its price on the toolbar. Erasing gives back half. Nothing arrives for free each day, so spend on what the grid needs most.`);
     if (p > PEAK_FROM + 0.02 && p < PEAK_START && G.towns.some((t) => t.grid >= 0)) mechTip('peak', `Each evening, demand peaks just after sunset. The bar under the top shows tonight’s forecast against what your grid could make. Keep every connected town lit through the peak and you earn ${PEAK_BONUS} bonus cable, more for nights in a row.`);
     if (p > PEAK_START && p < 0.8) mechTip('evening', 'Evening peak. Towns need the most power now, and solar has stopped for the night. Batteries charged during the day help here.');
 
@@ -1195,14 +1230,15 @@
       const held = G.peak.min >= PEAK_HELD;
       G.peakStreak = held ? G.peakStreak + 1 : 0;
       G.peaksHeld = (G.peaksHeld || 0) + (held ? 1 : 0);
-      const bonus = held ? PEAK_BONUS + Math.min(4, G.peakStreak - 1) : 0;
-      G.res.cable += bonus;
+      const bonus = held ? (G.budget ? 40 + 10 * Math.min(4, G.peakStreak - 1) : PEAK_BONUS + Math.min(4, G.peakStreak - 1)) : 0;
+      if (G.budget) G.money += bonus; else G.res.cable += bonus;
       G.lastPeak = { held, min: G.peak.min, bonus, streak: G.peakStreak };
       G.peak = null;
       hudCache = '';
       if (held) {
         sfx('held');
-        toast(G.peakStreak > 1 ? `Grid held through the peak, ${G.peakStreak} nights running. +${bonus} cable.` : `Grid held through the evening peak. +${bonus} cable.`);
+        const prize = G.budget ? money(bonus) : `${bonus} cable`;
+        toast(G.peakStreak > 1 ? `Grid held through the peak, ${G.peakStreak} nights running. +${prize}.` : `Grid held through the evening peak. +${prize}.`);
         G.fx.push({ type: 'held', x: 0, y: 0, t: 0, life: 1.6 });
       } else {
         toast(`The peak was too much: some towns got only ${Math.round(G.lastPeak.min * 100)}% of what they needed.`);
@@ -1211,10 +1247,11 @@
   }
 
   function newDay() {
+    expandBounds();
+    if (G.budget) { showUpgrade([]); return; }
     G.res.cable += DAILY_CABLE;
     const cards = deliveries();
     for (const k of cards) G.res[k]++;
-    expandBounds();
     showUpgrade(cards);
   }
 
@@ -1274,6 +1311,7 @@
 
   // ---------------------------------------------------------------- upgrades
   const ICON = {
+    grant: '<svg viewBox="0 0 48 48" fill="none"><circle cx="24" cy="24" r="16" fill="#ffc83d" stroke="#a67a0c" stroke-width="3"/><path d="M28.5 17.5a6 6 0 0 0-9.5 4.8V32M16 26h9M16 32h14" stroke="#7a560a" stroke-width="3" stroke-linecap="round"/></svg>',
     cable: '<svg viewBox="0 0 48 48" fill="none" stroke-linecap="round"><path d="M6 36C14 36 16 12 24 12s10 24 18 24" stroke="#7fb0ff" stroke-width="3"/><path d="M6 31C14 31 16 7 24 7s10 24 18 24" stroke="#7fb0ff" stroke-width="3" opacity=".6"/></svg>',
     sea: '<svg viewBox="0 0 48 48" fill="none" stroke-linecap="round"><path d="M4 30c4-3 8-3 12 0s8 3 12 0 8-3 12 0" stroke="#2f7fd1" stroke-width="4"/><path d="M6 22h36" stroke="#7fb0ff" stroke-width="3"/><circle cx="6" cy="22" r="3" fill="#7fb0ff"/><circle cx="42" cy="22" r="3" fill="#7fb0ff"/></svg>',
     under: '<svg viewBox="0 0 48 48" fill="none" stroke-linecap="round" stroke-linejoin="round"><path d="M3 38 18 12l7 10 5-6 15 22z" fill="#33405f"/><path d="M4 32h40" stroke="#7fb0ff" stroke-width="3" stroke-dasharray="4 4"/></svg>',
@@ -1292,10 +1330,15 @@
     guard: { label: '2 surge guards', note: 'Cables joined at a guard never trip', n: 2 },
     battery: { label: 'Battery', note: 'Stores spare power for later', n: 1 },
     coal: { label: 'Coal plant', note: 'Steady power, day and night', n: 1 },
+    grant: { label: `${money(GRANT)} grant`, note: 'Money to build with', n: GRANT },
   };
 
+  // In budget games, cable, stations, sea and underground cables are bought with
+  // money, so the day's choice is between a grant and the special tools.
   function upgradeKeys() {
+    const bought = ['cable', 'sea', 'under', 'battery', 'coal'];
     return Object.keys(UPGRADES).filter((k) =>
+      (G.budget ? !bought.includes(k) : k !== 'grant') &&
       (k !== 'sea' || G.water.some((v) => v)) &&
       (k !== 'under' || G.map.hills > 0) &&
       (k !== 'battery' || G.day > G.map.solarDay));
@@ -1310,7 +1353,7 @@
       const pool = list.filter((k) => keys.includes(k) && !out.includes(k));
       if (pool.length) out.push(pick(pool));
     };
-    take(['cable', 'sea', 'under']);
+    take(G.budget ? ['grant'] : ['cable', 'sea', 'under']);
     take(['link', 'guard']);
     take(keys);
     return out;
@@ -1327,9 +1370,16 @@
     $('#upTitle').textContent = `Day ${G.day}`;
     const lp = G.lastPeak;
     const peakLine = !lp ? '' : lp.held
-      ? `Last night’s peak: the grid held${lp.streak > 1 ? ` (${lp.streak} nights running)` : ''}, +${lp.bonus} cable. `
+      ? `Last night’s peak: the grid held${lp.streak > 1 ? ` (${lp.streak} nights running)` : ''}, +${G.budget ? money(lp.bonus) : `${lp.bonus} cable`}. `
       : `Last night’s peak: some towns dropped to ${Math.round(lp.min * 100)}%. `;
-    $('#upText').textContent = `${peakLine}A new day. You get ${DAILY_CABLE} more cable${cards && cards.length ? ` and ${listCards(cards)}` : ''}. Pick one upgrade.`;
+    if (G.budget) {
+      const earned = G.money - (G.dayStartMoney === undefined ? MONEY_START : G.dayStartMoney) + (G.spent - (G.dayStartSpent || 0));
+      G.dayStartMoney = G.money;
+      G.dayStartSpent = G.spent;
+      $('#upText').textContent = `${peakLine}Yesterday the grid earned ${money(earned)} after fuel. You have ${money(G.money)}. Pick one upgrade.`;
+    } else {
+      $('#upText').textContent = `${peakLine}A new day. You get ${DAILY_CABLE} more cable${cards && cards.length ? ` and ${listCards(cards)}` : ''}. Pick one upgrade.`;
+    }
     const box = $('#choices');
     box.innerHTML = '';
     for (const k of pickUpgrades()) {
@@ -1338,7 +1388,7 @@
       btn.className = 'choice';
       btn.innerHTML = `${ICON[k]}<span>${u.label}</span><small>${u.note}</small>`;
       btn.addEventListener('click', () => {
-        G.res[k] += u.n;
+        if (k === 'grant') G.money += u.n; else G.res[k] += u.n;
         G.owned[k] = true;
         hudCache = '';
         closeScreen();
@@ -1370,7 +1420,7 @@
       v: 4, map: G.map.id, W: G.W, H: G.H, water, mount, deco, guard, targetHit: G.targetHit,
       edges: allEdges().map((e) => { const t = tripOf.get(e); return [e.a, e.b, e.kind, e.lvl, e.run, t ? t.left : -1, t ? t.lock : 0, e.trips || 0]; }),
       runs: [...G.runs],
-      towns: G.towns.map((t) => [t.i, t.bornDay, t.dark, t.home ? 1 : 0, t.parent ? G.towns.indexOf(t.parent) : -1]), nextHome: G.nextHome, peakStreak: G.peakStreak, lastPeak: G.lastPeak,
+      towns: G.towns.map((t) => [t.i, t.bornDay, t.dark, t.home ? 1 : 0, t.parent ? G.towns.indexOf(t.parent) : -1]), nextHome: G.nextHome, peakStreak: G.peakStreak, lastPeak: G.lastPeak, budget: G.budget, money: G.money, spent: G.spent, dayStartMoney: G.dayStartMoney, dayStartSpent: G.dayStartSpent,
       gens: G.gens.map((g) => [g.type, g.i, g.soc]),
       res: G.res, owned: G.owned, time: G.time, day: G.day, dayT: G.dayT, score: G.score,
       bounds: G.bounds, nextTown: G.nextTown, wind: G.wind, windTarget: G.windTarget, speed: G.speed, nextId: G.nextId,
@@ -1407,7 +1457,7 @@
       G.towns.push(t);
     }
     data.towns.forEach((row, k) => { if (row[4] >= 0 && G.towns[row[4]]) G.towns[k].parent = G.towns[row[4]]; });
-    Object.assign(G, { nextHome: data.nextHome || 5, peakStreak: data.peakStreak || 0, lastPeak: data.lastPeak || null });
+    Object.assign(G, { nextHome: data.nextHome || 5, peakStreak: data.peakStreak || 0, lastPeak: data.lastPeak || null, budget: !!data.budget, money: data.money || 0, spent: data.spent || 0, dayStartMoney: data.dayStartMoney, dayStartSpent: data.dayStartSpent || 0 });
     for (const [type, i, soc] of data.gens) {
       const g = { id: G.nextId++, type, i, born: -99, out: 0, rate: 0, ang: 0, soc, site: siteFactor(type, i) };
       G.occ[i] = { kind: 'gen', g };
@@ -1430,7 +1480,7 @@
     return {
       uver: G.uver,
       edges: allEdges().map((e) => [e, e.lvl]),
-      runs: [...G.runs], res: { ...G.res }, gens: G.gens.slice(), guard: G.guard.slice(),
+      runs: [...G.runs], res: { ...G.res }, spent: G.spent, gens: G.gens.slice(), guard: G.guard.slice(),
     };
   }
   function commitUndo() {
@@ -1455,6 +1505,7 @@
     }
     G.runs = new Map(s.runs);
     Object.assign(G.res, s.res);
+    if (G.budget) spend(s.spent - G.spent);
     for (const g of G.gens) if (G.occ[g.i] && G.occ[g.i].g === g) G.occ[g.i] = null;
     G.gens = [];
     for (const g of s.gens) {
@@ -1532,7 +1583,9 @@
   function feedback(res, trip) {
     const msg = {
       locked: trip ? `That breaker is locked for ${Math.ceil(trip.lock)} more ${Math.ceil(trip.lock) === 1 ? 'second' : 'seconds'}.` : 'That breaker is still locked.',
-      cable: 'Out of cable. Erase some, or wait for the next day.',
+      cable: G.budget ? 'Not enough money to lay that. Power you deliver earns more.' : 'Out of cable. Erase some, or wait for the next day.',
+      money: 'Not enough money. Power you deliver earns more.',
+      unavailable: 'That isn’t available yet.',
       sea: 'You need a sea cable to cross water.',
       under: G.map.hills ? 'You need an underground cable to go through a hill.' : 'Hills block cables.',
       long: `That's too long. Sea and underground cables can be up to ${MAX_SPAN} tiles.`,
@@ -2001,8 +2054,8 @@
     }
     const dragging = dragGen && dragGen.started;
     const ghostType = dragging ? dragGen.type : tool;
-    if (GEN[ghostType] && ghostType !== 'battery' && (dragging || G.res[ghostType] > 0)) drawSites(ghostType, vx0, vx1, vy0, vy1);
-    const ghostTile = dragging ? dragGen.tile : GEN[tool] && !action && G.res[tool] > 0 ? hoverTile : -1;
+    if (GEN[ghostType] && ghostType !== 'battery' && (dragging || hasStation(ghostType))) drawSites(ghostType, vx0, vx1, vy0, vy1);
+    const ghostTile = dragging ? dragGen.tile : GEN[tool] && !action && hasStation(tool) ? hoverTile : -1;
     if (ghostTile >= 0 && GEN[ghostType]) drawGhost(ghostType, ghostTile);
 
     if (G.over && G.overTown) {
@@ -2074,8 +2127,9 @@
     ctx.globalAlpha = 1;
     const parts = [];
     if (type === 'wind' || type === 'solar') parts.push(`${Math.round(siteFactor(type, i) * 100)}% · ${siteNote(type, i)}`);
-    if (p) parts.push(p.length - 1 <= G.res.cable ? `−${p.length - 1} cable` : `needs ${p.length - 1} cable`);
-    else parts.push('no grid in reach');
+    if (G.budget) parts.push(p ? `${money(PRICE[type] + (p.length - 1) * PRICE.land)} with cable` : money(PRICE[type]));
+    else if (p) parts.push(p.length - 1 <= G.res.cable ? `−${p.length - 1} cable` : `needs ${p.length - 1} cable`);
+    if (!p) parts.push('no grid in reach');
     const f = type === 'wind' || type === 'solar' ? siteFactor(type, i) : 1;
     drawLabel(cx, cy - s * 0.85, parts.join(' · '), f >= 1.25 ? '#2fe0c0' : f < 0.8 ? '#ff8a6b' : '#e6eefc');
   }
@@ -2085,8 +2139,17 @@
     if (!action || !action.moved || !action.st || !action.st.res0) return;
     if (action.tool !== 'cable' && action.tool !== 'erase') return;
     const r0 = action.st.res0;
-    const used = r0.cable - G.res.cable;
     const parts = [];
+    if (G.budget) {
+      const spent = G.spent - action.st.spent0;
+      if (Math.abs(spent) < 0.5 && !action.st.strands) return;
+      parts.push(spent >= 0 ? `−${money(spent)}` : `+${money(-spent)} back`);
+      if (action.st.strands) parts.push(`+${action.st.strands} ${action.st.strands === 1 ? 'strand' : 'strands'}`);
+      parts.push(`${money(G.money)} left`);
+      drawLabel(action.px, action.py - 58, parts.join(' · '), G.money < PRICE.land ? '#ff8a6b' : '#e6eefc');
+      return;
+    }
+    const used = r0.cable - G.res.cable;
     if (action.tool === 'erase') {
       if (used >= 0) return;
       parts.push(`+${-used} cable back`);
@@ -2522,13 +2585,14 @@
     const ratio = G.demand > 0 ? G.delivered / G.demand : 1;
     el.gFill.style.width = (clamp(ratio, 0, 1) * 100).toFixed(1) + '%';
     el.gSpare.style.left = (clamp(G.demand > 0 ? G.supply / G.demand : 1, 0, 1.5) / 1.5 * 100).toFixed(1) + '%';
-    const key = [Math.floor(G.score), G.day, dayLabel(), JSON.stringify(G.res), Object.keys(G.owned).join(), G.targetHit, zoomed,
+    const key = [Math.floor(G.score), Math.floor(G.money), G.budget, G.day, dayLabel(), JSON.stringify(G.res), Object.keys(G.owned).join(), G.targetHit, zoomed,
       undoStack.length, !!(pendingSnap && pendingSnap.uver !== G.uver), G.map.id, G.paused, G.speed, tool,
       Math.round(G.delivered), Math.round(G.demand), Math.round(ratio * 50)].join('|');
     if (key === hudCache) return;
     hudCache = key;
-    el.score.textContent = fmt(G.score);
-    el.scoreSub.innerHTML = G.targetHit ? 'MWh' : `/ ${fmt(G.map.target)}<span class="unit"> MWh</span>`;
+    el.score.textContent = G.budget ? money(G.money) : fmt(G.score);
+    el.score.parentElement.classList.toggle("budget", !!G.budget);
+    el.scoreSub.innerHTML = G.budget ? `${fmt(G.score)}${G.targetHit ? "" : ` / ${fmt(G.map.target)}`}<span class="unit"> MWh</span>` : G.targetHit ? "MWh" : `/ ${fmt(G.map.target)}<span class="unit"> MWh</span>`;
     el.gDel.textContent = Math.round(G.delivered);
     el.gDem.textContent = `/ ${Math.round(G.demand)} MW`;
     el.gauge.classList.toggle('short', ratio < 0.995 && ratio >= 0.85);
@@ -2537,22 +2601,23 @@
     el.btnUndo.hidden = !undoStack.length && !(pendingSnap && pendingSnap.uver !== G.uver);
     el.weekLabel.innerHTML = `${todIcon()}Day ${G.day}<span class="tod"> · ${dayLabel()}</span>`;
     el.weekLabel.parentElement.setAttribute('aria-label', `Day ${G.day}, ${dayLabel()}`);
-    el.cCable.textContent = G.res.cable;
-    el.cCable.classList.toggle('zero', G.res.cable === 0);
+    el.cCable.textContent = G.budget ? money(PRICE.land) : G.res.cable;
+    el.cCable.classList.toggle("zero", G.budget ? G.money < PRICE.land : G.res.cable === 0);
     let shown = 2;
     document.querySelectorAll('.tool[data-res]').forEach((b) => {
       const k = b.dataset.res;
-      const n = G.res[k];
-      const count = b.querySelector('.count');
-      count.textContent = n;
-      count.classList.toggle('zero', n === 0);
-      b.hidden = !(G.owned[k] || n > 0);
+      const priced = G.budget && PRICE[k];
+      const n = priced ? PRICE[k] : G.res[k];
+      const count = b.querySelector(".count");
+      count.textContent = priced ? money(n) : n;
+      count.classList.toggle("zero", priced ? G.money < n : n === 0);
+      b.hidden = priced ? !unlocked(k) : !(G.owned[k] || n > 0);
       if (!b.hidden) shown++;
     });
-    el.cSea.textContent = G.res.sea;
-    el.cSea.classList.toggle('zero', G.res.sea === 0);
-    el.cUnder.textContent = G.res.under;
-    el.cUnder.classList.toggle('zero', G.res.under === 0);
+    el.cSea.textContent = G.budget ? money(PRICE.sea) : G.res.sea;
+    el.cSea.classList.toggle("zero", G.budget ? G.money < PRICE.sea : G.res.sea === 0);
+    el.cUnder.textContent = G.budget ? money(PRICE.under) : G.res.under;
+    el.cUnder.classList.toggle("zero", G.budget ? G.money < PRICE.under : G.res.under === 0);
     el.seaTool.hidden = !G.water.some((v) => v);
     el.underTool.hidden = !G.map.hills;
     if (!el.seaTool.hidden) shown++;
@@ -2630,7 +2695,7 @@
     const type = b.dataset.tool;
     if (!GEN[type]) return;
     b.addEventListener('pointerdown', (e) => {
-      if (!G || modal || G.res[type] < 1) return;
+      if (!G || modal || !hasStation(type)) return;
       dragGen = { type, id: e.pointerId, sx: e.clientX, sy: e.clientY, started: false, tile: -1 };
     });
   });
@@ -2664,7 +2729,12 @@
     if (b.dataset.info === 'under') { toast('Underground cables are used automatically. Draw a cable through a hill.'); return; }
     const t = b.dataset.tool;
     const k = b.dataset.res;
-    if (k && G.res[k] <= 0) {
+    if (k && G.budget && PRICE[k] && !hasStation(k)) {
+      const days = { solar: G.map.solarDay, wind: G.map.windDay, battery: G.map.solarDay + 1 };
+      toast(!unlocked(k) ? `${cap1(GEN[k].plural)} become available on day ${days[k]}.` : `A ${GEN[k].name} costs ${money(PRICE[k])}. You have ${money(G.money)}.`);
+      return;
+    }
+    if (k && !(G.budget && PRICE[k]) && G.res[k] <= 0) {
       const names = { coal: 'coal plants', solar: 'solar farms', wind: 'wind farms', battery: 'batteries', link: 'interconnectors', guard: 'surge guards' };
       toast(`No ${names[k]} left. More arrive each day.`);
       return;
@@ -3497,6 +3567,19 @@
     }
   });
   function soundLabel() { $('#btnSound').textContent = `Sound: ${soundOn ? 'on' : 'off'}`; }
+  function budgetLabel() {
+    document.querySelectorAll('.budget-toggle').forEach((b) => {
+      b.textContent = `Money budget: ${budgetOn ? 'on' : 'off'}`;
+      b.setAttribute('aria-pressed', budgetOn ? 'true' : 'false');
+    });
+  }
+  document.querySelectorAll('.budget-toggle').forEach((b) => b.addEventListener('click', () => {
+    budgetOn = !budgetOn;
+    try { localStorage.setItem(BUDGET_KEY, budgetOn ? '1' : '0'); } catch (e) { /* storage unavailable */ }
+    budgetLabel();
+    toast(budgetOn ? 'Money budget is on for your next new game.' : 'Money budget is off for your next new game.');
+  }));
+  budgetLabel();
   soundLabel();
 
   let last = performance.now();
@@ -3561,7 +3644,7 @@
   window.__livewire = {
     get G() { return G; }, get tut() { return tut; }, get inspect() { return inspect; }, get whatIf() { return whatIf; }, MAPS, GEN,
     step, render, solveFlow, tryConnect, endStroke, newStroke, placeGen, placeCheck, placeLink, placeGuard, eraseAt,
-    restoreTrip, resetTrip, buildStation, autoWirePath, siteFactor, startNew, save, load, undo, showUpgrade, openInspect, closeInspect, idx, tx, ty, cheb, rough, capOf,
+    restoreTrip, resetTrip, buildStation, autoWirePath, siteFactor, hasStation, PRICE, setBudget: (on) => { budgetOn = !!on; budgetLabel(); }, startNew, save, load, undo, showUpgrade, openInspect, closeInspect, idx, tx, ty, cheb, rough, capOf,
     getProgress, sx, sy, cam, user, dayPhase, sun,
   };
 })();
