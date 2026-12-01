@@ -77,7 +77,7 @@
     function spotNear(type, t) {
       const g = G();
       let best = -1, bs = 1e9;
-      const lo = type === 'coal' ? 3 : 2, hi = type === 'coal' ? 5 : 4;
+      const lo = type === 'coal' ? 3 : 2, hi = 8;
       for (let dy = -hi; dy <= hi; dy++) for (let dx = -hi; dx <= hi; dx++) {
         const x = tx(t.i) + dx, y = ty(t.i) + dy;
         if (x < 0 || y < 0 || x >= g.W || y >= g.H) continue;
@@ -87,9 +87,8 @@
         let near = false;
         for (const u of g.towns) if (u !== t && cheb(i, u.i) < 2) near = true;
         if (near) continue;
-        let coast = false;
-        for (let yy = -1; yy <= 1; yy++) for (let xx = -1; xx <= 1; xx++) { const xi = x + xx, yi = y + yy; if (xi >= 0 && yi >= 0 && xi < g.W && yi < g.H && g.water[idx(xi, yi)]) coast = true; }
-        const sc = d + (type === 'wind' && !coast ? 2 : 0) + Math.random() * 0.5;
+        const f = type === 'wind' || type === 'solar' ? w.siteFactor(type, i) : 1;
+        const sc = d - (f - 1) * 6 + Math.random() * 0.5;
         if (sc < bs) { bs = sc; best = i; }
       }
       return best;
