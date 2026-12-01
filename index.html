@@ -65,6 +65,9 @@
     background: rgba(11,15,24,.88); -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); border: 1.5px solid #2a3550;
     color: var(--paper); border-radius: 999px; padding: 4px 12px; font-size: 12.5px; font-weight: 600; white-space: nowrap;
     pointer-events: none; font-variant-numeric: tabular-nums; max-width: calc(100vw - 24px); overflow: hidden; text-overflow: ellipsis; }
+  .score.budget { flex-direction: column; align-items: flex-start; gap: 0; padding: 4px 12px; }
+  .score.budget b { font-size: 16px; line-height: 1.15; }
+  .score.budget small { font-size: 11px; line-height: 1.2; }
   .todi { width: 14px; height: 14px; vertical-align: -2.5px; margin-right: 5px; }
   .forecast.ok { border-color: #2fe0c0; }
   .forecast.short { border-color: #ffc83d; color: #ffe39a; }
@@ -303,6 +306,7 @@
     <button class="btn" id="btnContinue" hidden>Continue</button>
     <button class="btn" id="btnNew">New game</button>
     <button class="btn secondary" id="btnHowTitle">How to play</button>
+    <button class="btn secondary budget-toggle">Money budget: off</button>
     <p class="small" id="bestLine"></p>
     <div class="offline" id="offline"><i></i><span>Checking offline play…</span></div>
   </div>
@@ -344,6 +348,8 @@
     <button class="btn secondary" id="btnRestart">Restart this map</button>
     <button class="btn secondary" id="btnMenuMaps">Choose a map</button>
     <button class="btn secondary" id="btnSound">Sound: on</button>
+    <button class="btn secondary budget-toggle" aria-describedby="budgetNote">Money budget: off</button>
+    <p class="small" id="budgetNote">Prototype. Pay for cable and power stations with money earned from the power you deliver, instead of getting them each day. Starts with your next new game.</p>
     <div class="offline" id="offline2"><i></i><span></span></div>
   </div>
 </div>
