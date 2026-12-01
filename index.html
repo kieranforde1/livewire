@@ -65,6 +65,7 @@
     background: rgba(11,15,24,.88); -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); border: 1.5px solid #2a3550;
     color: var(--paper); border-radius: 999px; padding: 4px 12px; font-size: 12.5px; font-weight: 600; white-space: nowrap;
     pointer-events: none; font-variant-numeric: tabular-nums; max-width: calc(100vw - 24px); overflow: hidden; text-overflow: ellipsis; }
+  .todi { width: 14px; height: 14px; vertical-align: -2.5px; margin-right: 5px; }
   .forecast.ok { border-color: #2fe0c0; }
   .forecast.short { border-color: #ffc83d; color: #ffe39a; }
   .forecast.live { border-color: #e6eefc; }
@@ -312,12 +313,12 @@
   <div class="card">
     <h2>How to play</h2>
     <ul class="steps">
-      <li><span class="n">1</span><span>Drag a power station from the toolbar onto open land, or tap it and then tap the land. If a grid is close, a cable is laid for you. Coal plants can&rsquo;t go within 2 tiles of a town.</span></li>
+      <li><span class="n">1</span><span>Drag a power station from the toolbar onto open land, or tap it and then tap the land. Green tiles are good sites, red ones poor. If a grid is close, a cable is laid for you.</span></li>
       <li><span class="n">2</span><span>Drag cables to join power stations to towns. Power spreads through every cable it can reach, all at once. Towns grow: new homes appear next to them and each needs a short cable. A home left without power gives up, and its town takes the blame.</span></li>
       <li><span class="n">3</span><span>One strand of cable carries 5 MW. Draw along a cable again to add a strand, up to 3. Busy cables waste power as heat, more the fuller and longer they are, and extra strands cut the waste.</span></li>
       <li><span class="n">4</span><span>Cables turn amber, then red, when they carry too much. If one stays red, its breaker trips and its power moves onto other cables, which can trip too. The breaker locks for a few seconds, then you can tap the gap to reset it. A cable that trips badly overloaded, or three times in a row, burns out and is gone.</span></li>
       <li><span class="n">5</span><span>The gauge at the top shows power reaching towns against what they need. When a grid is short, the towns at the far end of its weakest lines dim first and their timers start. If a town goes fully dark, the game ends.</span></li>
-      <li><span class="n">6</span><span>Coal runs day and night. Solar runs in daylight. Wind comes and goes, and does better next to water. Batteries store spare power and give it back when the grid is short.</span></li>
+      <li><span class="n">6</span><span>Coal runs day and night, but needs water beside it for cooling and has to be more than 2 tiles from a town. Solar runs in daylight and wants open land, away from hills and buildings. Wind comes and goes, and does best by hills or on the coast. Batteries store spare power and give it back when the grid is short. The best sites are often far from towns, so plan your long lines.</span></li>
       <li><span class="n">7</span><span>Towns need the least power at night and the most in the evening, just after sunset. From the afternoon, a bar shows tonight&rsquo;s forecast. Keep every town lit through the peak to earn bonus cable.</span></li>
       <li><span class="n">8</span><span>Each day brings more cable, new power stations and an upgrade. Tap a town, a power station or a cable to see how it&rsquo;s doing. Undo is at the bottom left. Pinch to zoom.</span></li>
     </ul>

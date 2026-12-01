@@ -43,7 +43,8 @@
   const BROWNOUT_OK = 0.9;      // towns getting at least this share of their power just flicker
   const GRACE = 14;             // seconds a new town waits before its timer starts
   const HOME_GRACE = 10;        // and a new home
-  const AUTO_WIRE_MAX = 7;      // a new power station is cabled to a grid this close, by itself
+  const HOLD_MS = 450;          // press and hold a cable this long to see what happens if it fails
+  const AUTO_WIRE_MAX = 9;     // a new power station is cabled to a grid this close, by itself
   const HOME_MW = 0.7;
   const MAX_HOMES = 8;          // homes one town can grow
   const HOME_STRIKE = 0.3;      // how far a town's timer jumps when one of its homes gives up
@@ -51,8 +52,8 @@
   const PEAK_BONUS = 6;         // cable for holding it, plus one more for each night in a row
   const SOLVE_EVERY = 0.2;
   const COAL_CLEAR = 2;         // coal plants stay more than this many tiles from a town
-  const START_CABLE = 30;
-  const DAILY_CABLE = 32;
+  const START_CABLE = 40;
+  const DAILY_CABLE = 38;
   const GEN = {
     coal: { max: 8, name: 'coal plant', plural: 'coal plants' },
     solar: { max: 7, name: 'solar farm', plural: 'solar farms' },
@@ -90,7 +91,7 @@
       rivers: [{ axis: 'v', pos: 0.32 }, { axis: 'v', pos: 0.7 }], lakes: 2, hills: 7, sea: 2, under: 1,
     },
     {
-      id: 'voltmere', name: 'Voltmere', seed: 5521, target: 2500, demand: 1.2, swing: 0.45, solarDay: 1, windDay: 2,
+      id: 'voltmere', name: 'Voltmere', seed: 5521, target: 3500, demand: 1.2, swing: 0.45, solarDay: 1, windDay: 2,
       blurb: 'A row of islands. Wind farms by the water do well here.',
       rivers: [{ axis: 'h', pos: 0.5 }], lakes: 4, hills: 3, sea: 3, under: 1,
     },
@@ -434,11 +435,52 @@
     return false;
   }
 
+  // Each kind of power station has places it does best. Coal needs water beside
+  // it for cooling. Wind does best by hills or on the coast, and poorly on flat
+  // land inland. Solar wants open land, away from hills and buildings.
+  function countNear(i, r, test) {
+    let n = 0;
+    for (let y = ty(i) - r; y <= ty(i) + r; y++) {
+      for (let x = tx(i) - r; x <= tx(i) + r; x++) {
+        if (!inMap(x, y)) continue;
+        const j = idx(x, y);
+        if (j !== i && test(j)) n++;
+      }
+    }
+    return n;
+  }
+  function siteFactor(type, i) {
+    if (type === 'wind') {
+      const water = countNear(i, 1, (j) => G.water[j]) > 0, hill = countNear(i, 1, (j) => G.mount[j]) > 0;
+      return water && hill ? 1.5 : hill ? 1.4 : water ? 1.3 : 0.65;
+    }
+    if (type === 'solar') {
+      const hill = countNear(i, 1, (j) => G.mount[j]) > 0;
+      const built = countNear(i, 2, (j) => G.occ[j] && G.occ[j].kind === 'town');
+      return Math.max(0.4, 1.2 - (hill ? 0.45 : 0) - 0.15 * Math.min(3, built));
+    }
+    return 1;
+  }
+  function siteNote(type, i) {
+    if (type === 'wind') {
+      const water = countNear(i, 1, (j) => G.water[j]) > 0, hill = countNear(i, 1, (j) => G.mount[j]) > 0;
+      return water && hill ? 'by hills and water' : hill ? 'by the hills' : water ? 'on the coast' : 'flat land inland';
+    }
+    if (type === 'solar') {
+      const hill = countNear(i, 1, (j) => G.mount[j]) > 0;
+      const built = countNear(i, 2, (j) => G.occ[j] && G.occ[j].kind === 'town');
+      return hill ? 'shaded by hills' : built ? 'crowded by buildings' : 'open land';
+    }
+    if (type === 'coal') return 'cooled by water';
+    return '';
+  }
+
   function placeCheck(type, i) {
     if (i < 0 || !inBi(i)) return 'bounds';
     if (rough(i)) return 'rough';
     if (G.occ[i]) return 'occ';
     if (type === 'coal' && nearOcc(i, COAL_CLEAR, (o) => o.kind === 'town')) return 'coal-near';
+    if (type === 'coal' && !coastal(i)) return 'coal-water';
     return 'ok';
   }
 
@@ -448,7 +490,7 @@
     if (r !== 'ok') return r;
     const g = {
       id: G.nextId++, type, i, born: G.time, out: 0, rate: 0, ang: Math.random() * 6,
-      soc: type === 'battery' ? GEN.battery.store * 0.5 : 0, coast: coastal(i),
+      soc: type === 'battery' ? GEN.battery.store * 0.5 : 0, site: siteFactor(type, i),
     };
     G.occ[i] = { kind: 'gen', g };
     G.deco[i] = 0;
@@ -473,13 +515,14 @@
     const p = dayPhase();
     return p < 0.25 || p > 0.75 ? 0 : Math.sin(Math.PI * (p - 0.25) / 0.5);
   }
+  const siteOf = (g) => (g.site === undefined ? (g.site = siteFactor(g.type, g.i)) : g.site);
   function avail(g) {
     if (g.type === 'coal') return GEN.coal.max;
-    if (g.type === 'solar') return GEN.solar.max * sun();
-    if (g.type === 'wind') return GEN.wind.max * G.wind * (g.coast ? 1.3 : 1);
+    if (g.type === 'solar') return GEN.solar.max * siteOf(g) * sun();
+    if (g.type === 'wind') return GEN.wind.max * siteOf(g) * G.wind;
     return 0;
   }
-  function genMax(g) { return g.type === 'wind' && g.coast ? GEN.wind.max * 1.3 : GEN[g.type].max; }
+  function genMax(g) { return g.type === 'wind' || g.type === 'solar' ? GEN[g.type].max * siteOf(g) : GEN[g.type].max; }
 
   function updateWind(dt) {
     G.windT -= dt;
@@ -501,6 +544,15 @@
     return -1 + day + peak;
   }
   function demandMult() { return 1 + G.map.swing * demandShape(dayPhase()); }
+  // A sun by day, a setting sun for the evening peak and a moon at night, so
+  // the time of day still shows on phones, where the words are hidden.
+  function todIcon() {
+    const label = dayLabel();
+    const svg = (body) => `<svg class="todi" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">${body}</svg>`;
+    if (label === 'Night') return svg('<path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z" fill="#c9d6ee" stroke="none"/>');
+    if (label === 'Evening peak') return svg('<path d="M3 18h18M7 18a5 5 0 0 1 10 0" stroke="#ffb86b"/><path d="M12 6v3M5.6 10.6l2 2M18.4 10.6l-2 2" stroke="#ffb86b"/>');
+    return svg('<circle cx="12" cy="12" r="4.2" fill="#ffd45e" stroke="none"/><path d="M12 2.5v2.5M12 19v2.5M2.5 12H5M19 12h2.5M5.3 5.3l1.8 1.8M16.9 16.9l1.8 1.8M5.3 18.7l1.8-1.8M16.9 7.1l1.8-1.8" stroke="#ffd45e"/>');
+  }
   function dayLabel() {
     const p = dayPhase();
     return p < 0.25 || p >= 0.9 ? 'Night' : p < 0.5 ? 'Morning' : p < 0.7 ? 'Afternoon' : 'Evening peak';
@@ -541,7 +593,7 @@
     return !!other && other.kind !== 'link';
   }
 
-  function newStroke() { return { run: null, touched: new Set(), warned: false }; }
+  function newStroke() { return { run: null, touched: new Set(), warned: false, res0: G ? { ...G.res } : null, strands: 0 }; }
 
   // Lay one step of cable from a to b. Drawing along a cable that's already
   // there adds a strand to it instead.
@@ -557,6 +609,7 @@
       if (ex.lvl >= MAX_STRANDS) return 'max';
       if (G.res.cable < 1) return 'cable';
       ex.lvl++;
+      st.strands++;
       G.res.cable--;
       G.uver++;
       G.fx.push({ type: 'strand', x: (tx(a) + tx(b)) / 2 + 0.5, y: (ty(a) + ty(b)) / 2 + 0.5, t: 0 });
@@ -1119,7 +1172,7 @@
     for (const g of G.gens) {
       if (!G.adj[g.i].size) continue;
       if (g.type === 'coal') make += GEN.coal.max;
-      else if (g.type === 'wind') make += GEN.wind.max * G.wind * (g.coast ? 1.3 : 1);
+      else if (g.type === "wind") make += GEN.wind.max * siteOf(g) * G.wind;
       else if (g.type === 'battery') make += Math.min(GEN.battery.max, g.soc / 20);
     }
     return { need, make };
@@ -1356,7 +1409,7 @@
     data.towns.forEach((row, k) => { if (row[4] >= 0 && G.towns[row[4]]) G.towns[k].parent = G.towns[row[4]]; });
     Object.assign(G, { nextHome: data.nextHome || 5, peakStreak: data.peakStreak || 0, lastPeak: data.lastPeak || null });
     for (const [type, i, soc] of data.gens) {
-      const g = { id: G.nextId++, type, i, born: -99, out: 0, rate: 0, ang: 0, soc, coast: coastal(i) };
+      const g = { id: G.nextId++, type, i, born: -99, out: 0, rate: 0, ang: 0, soc, site: siteFactor(type, i) };
       G.occ[i] = { kind: 'gen', g };
       G.gens.push(g);
     }
@@ -1486,6 +1539,7 @@
       cross: 'Cables can’t cross diagonally in the middle of a square.',
       max: `That cable already has ${MAX_STRANDS} strands, the most it can take.`,
       'coal-near': `Coal plants have to be more than ${COAL_CLEAR} tiles from a town.`,
+      'coal-water': 'Coal plants need water next to them for cooling. Build one beside a river or lake.',
       occ: 'Something is already there.',
       rough: 'Build on open land.',
       bounds: 'That land isn’t open yet. The map grows each day.',
@@ -1607,7 +1661,8 @@
     }
     let text = `${name}: making ${mw(g.out)} of ${mw(genMax(g))} MW.`;
     if (g.type === 'solar' && sun() <= 0) text += ' The sun is down.';
-    if (g.type === 'wind') text += ` Wind is at ${Math.round(G.wind * 100)}%.${g.coast ? ' Next to water, so it makes more.' : ''}`;
+    if (g.type === 'wind' || g.type === 'solar') text += ` Its site (${siteNote(g.type, g.i)}) gives ${Math.round(siteOf(g) * 100)}% of normal output.`;
+    if (g.type === 'wind') text += ` Wind is at ${Math.round(G.wind * 100)}%.`;
     if (g.type === 'coal' && g.out < avail(g) - 0.1) text += ' Running below full because the grid doesn’t need more.';
     return text;
   }
@@ -1619,7 +1674,7 @@
     const strands = `${e.lvl} ${e.lvl === 1 ? 'strand' : 'strands'}`;
     const more = e.lvl < MAX_STRANDS ? ' Draw along it again to add a strand.' : '';
     const loss = e.loss > 0.05 ? `, losing ${mw(e.loss)} MW as heat` : '';
-    return `Carrying ${mw(Math.abs(e.flow))} of ${capOf(e)} MW on ${strands}${loss}.${more}`;
+    return `Carrying ${mw(Math.abs(e.flow))} of ${capOf(e)} MW on ${strands}${loss}.${more} Press and hold it to see what happens if it fails.`;
   }
 
   function resetTouches() {
@@ -1642,10 +1697,14 @@
       const wx = wxOf(e.clientX), wy = wyOf(e.clientY);
       commitUndo();
       if (EDIT_TOOLS.has(tool)) pendingSnap = snapNet();
-      action = { tool, sx: e.clientX, sy: e.clientY, moved: false, last: -1, st: newStroke() };
+      action = { tool, sx: e.clientX, sy: e.clientY, px: e.clientX, py: e.clientY, moved: false, last: -1, st: newStroke() };
       if (tool === 'cable') {
         const c = tileAtWorld(wx, wy);
         if (canStart(c)) action.last = c;
+        if (c >= 0 && G.adj[c].size) {
+          const a = action;
+          a.holdTimer = setTimeout(() => { if (action === a && !a.moved && pointers.size === 1) openWhatIf(a, c, wx, wy); }, HOLD_MS);
+        }
       } else if (tool === 'erase') {
         action.startTile = tileAtWorld(wx, wy);
       }
@@ -1682,9 +1741,13 @@
       return;
     }
     if (!action) return;
+    action.px = e.clientX;
+    action.py = e.clientY;
+    if (action.tool === 'whatif') return;
     if (Math.hypot(e.clientX - action.sx, e.clientY - action.sy) > 6) {
       if (!action.moved && action.tool === 'erase') { action.last = action.startTile; if (action.last >= 0) eraseAt(action.last); }
       action.moved = true;
+      clearTimeout(action.holdTimer);
     }
     const events = e.getCoalescedEvents ? e.getCoalescedEvents() : [e];
     for (const ev of (events.length ? events : [e])) {
@@ -1702,6 +1765,8 @@
     if (!action) return;
     const a = action;
     action = null;
+    clearTimeout(a.holdTimer);
+    if (a.tool === 'whatif') { closeWhatIf(); pendingSnap = null; return; }
     endStroke(a.st);
     setTimeout(commitUndo, 0);
     if (a.moved || e.type === 'pointercancel') return;
@@ -1927,6 +1992,7 @@
       ctx.lineWidth = Math.max(1.5, s * 0.06);
       ctx.beginPath(); ctx.arc(sx(tx(action.last) + 0.5), sy(ty(action.last) + 0.5), s * 0.46, 0, Math.PI * 2); ctx.stroke();
     }
+    drawStrokeCost();
     if (hoverTile >= 0 && !action && tool !== 'cable') {
       const ok = GEN[tool] ? placeCheck(tool, hoverTile) === 'ok' : true;
       ctx.strokeStyle = ok ? 'rgba(220,235,255,0.35)' : 'rgba(255,90,60,0.6)';
@@ -1935,14 +2001,7 @@
     }
     const dragging = dragGen && dragGen.started;
     const ghostType = dragging ? dragGen.type : tool;
-    if (ghostType === 'coal' && (dragging || G.res.coal > 0)) {
-      // show where coal can't go
-      ctx.fillStyle = 'rgba(255,90,60,0.08)';
-      for (const t of G.towns) {
-        const r = COAL_CLEAR;
-        ctx.fillRect(sx(tx(t.i) - r), sy(ty(t.i) - r), s * (2 * r + 1), s * (2 * r + 1));
-      }
-    }
+    if (GEN[ghostType] && ghostType !== 'battery' && (dragging || G.res[ghostType] > 0)) drawSites(ghostType, vx0, vx1, vy0, vy1);
     const ghostTile = dragging ? dragGen.tile : GEN[tool] && !action && G.res[tool] > 0 ? hoverTile : -1;
     if (ghostTile >= 0 && GEN[ghostType]) drawGhost(ghostType, ghostTile);
 
@@ -1957,7 +2016,27 @@
     }
     drawTipHighlights();
     drawInspect();
+    drawWhatIf();
     drawEdgeArrows();
+  }
+
+  // While you're placing a station, tint the land by how good a site it is:
+  // green where it does well, red where it can't go or does badly.
+  function drawSites(type, vx0, vx1, vy0, vy1) {
+    const s = cam.s;
+    for (let y = vy0; y <= vy1; y++) {
+      for (let x = vx0; x <= vx1; x++) {
+        if (!inB(x, y)) continue;
+        const i = idx(x, y);
+        if (rough(i) || G.occ[i]) continue;
+        let good;
+        if (type === 'coal') good = placeCheck('coal', i) === 'ok' ? 1 : -1;
+        else { const f = siteFactor(type, i); good = f >= 1.25 ? 1 : f >= 1 ? 0.4 : f >= 0.8 ? 0 : -0.6; }
+        if (!good) continue;
+        ctx.fillStyle = good > 0 ? `rgba(47,224,192,${(0.16 * good).toFixed(3)})` : `rgba(255,90,60,${(0.1 * -good).toFixed(3)})`;
+        ctx.fillRect(sx(x) + 1, sy(y) + 1, s - 2, s - 2);
+      }
+    }
   }
 
   // Where a power station would go, and the cable that would be laid to connect it.
@@ -1991,8 +2070,54 @@
       ctx.restore();
     }
     ctx.globalAlpha = 0.6;
-    drawGen({ id: 0, type, i, born: -99, out: 0, rate: 0, ang: performance.now() / 400, soc: GEN.battery.store * 0.5, coast: coastal(i) });
+    drawGen({ id: 0, type, i, born: -99, out: 0, rate: 0, ang: performance.now() / 400, soc: GEN.battery.store * 0.5, site: siteFactor(type, i) });
     ctx.globalAlpha = 1;
+    const parts = [];
+    if (type === 'wind' || type === 'solar') parts.push(`${Math.round(siteFactor(type, i) * 100)}% · ${siteNote(type, i)}`);
+    if (p) parts.push(p.length - 1 <= G.res.cable ? `−${p.length - 1} cable` : `needs ${p.length - 1} cable`);
+    else parts.push('no grid in reach');
+    const f = type === 'wind' || type === 'solar' ? siteFactor(type, i) : 1;
+    drawLabel(cx, cy - s * 0.85, parts.join(' · '), f >= 1.25 ? '#2fe0c0' : f < 0.8 ? '#ff8a6b' : '#e6eefc');
+  }
+
+  // What the drag in progress has cost so far, shown above your finger.
+  function drawStrokeCost() {
+    if (!action || !action.moved || !action.st || !action.st.res0) return;
+    if (action.tool !== 'cable' && action.tool !== 'erase') return;
+    const r0 = action.st.res0;
+    const used = r0.cable - G.res.cable;
+    const parts = [];
+    if (action.tool === 'erase') {
+      if (used >= 0) return;
+      parts.push(`+${-used} cable back`);
+    } else {
+      if (!used && !action.st.strands) return;
+      const laid = used - action.st.strands;
+      if (laid > 0) parts.push(`−${laid} cable`);
+      if (action.st.strands) parts.push(`+${action.st.strands} ${action.st.strands === 1 ? 'strand' : 'strands'}`);
+      for (const k of ['sea', 'under']) if (r0[k] > G.res[k]) parts.push(`${k === 'sea' ? 'sea cable' : 'underground'} used`);
+      if (action.st.run && action.st.run.open) parts.push(`${action.st.run.kind === 'sea' ? 'sea cable' : 'underground'} ${action.st.run.len}/${MAX_SPAN}`);
+    }
+    parts.push(`${G.res.cable} left`);
+    drawLabel(action.px, action.py - 58, parts.join(' · '), G.res.cable === 0 ? '#ff8a6b' : '#e6eefc');
+  }
+
+  // A small pill of text on the map, kept on screen.
+  function drawLabel(x, y, text, color) {
+    ctx.save();
+    ctx.font = '600 12.5px ui-rounded, "SF Pro Rounded", -apple-system, system-ui, sans-serif';
+    const w = ctx.measureText(text).width + 16, h = 22;
+    const lx = clamp(x - w / 2, 6, view.w - w - 6), ly = clamp(y - h, view.top + 4, view.h - h - 6);
+    ctx.fillStyle = 'rgba(11,15,24,0.9)';
+    rr(lx, ly, w, h, 11);
+    ctx.fill();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+    ctx.fillStyle = color;
+    ctx.textBaseline = 'middle';
+    ctx.fillText(text, lx + 8, ly + h / 2 + 0.5);
+    ctx.restore();
   }
 
   function seg(e) {
@@ -2410,7 +2535,7 @@
     el.gauge.classList.toggle('dark', ratio < 0.85);
     el.btnFit.hidden = !zoomed;
     el.btnUndo.hidden = !undoStack.length && !(pendingSnap && pendingSnap.uver !== G.uver);
-    el.weekLabel.innerHTML = `Day ${G.day}<span class="tod"> · ${dayLabel()}</span>`;
+    el.weekLabel.innerHTML = `${todIcon()}Day ${G.day}<span class="tod"> · ${dayLabel()}</span>`;
     el.weekLabel.parentElement.setAttribute('aria-label', `Day ${G.day}, ${dayLabel()}`);
     el.cCable.textContent = G.res.cable;
     el.cCable.classList.toggle('zero', G.res.cable === 0);
@@ -2548,9 +2673,9 @@
     const hints = {
       cable: 'Drag to lay cable. Drag along a cable again to add a strand.',
       erase: 'Drag over cables to remove them. Tap a power station to pick it back up.',
-      coal: `Tap open land to build a coal plant, more than ${COAL_CLEAR} tiles from a town. It cables itself to a grid if one is close. You can also drag it straight from the toolbar.`,
-      solar: 'Tap open land to build a solar farm, or drag it from the toolbar. It cables itself to a grid if one is close.',
-      wind: 'Tap open land to build a wind farm, or drag it from the toolbar. Next to water, it makes more.',
+      coal: `Tap a green tile to build a coal plant: beside water, more than ${COAL_CLEAR} tiles from a town. You can also drag it from the toolbar.`,
+      solar: 'Tap a green tile to build a solar farm: open land, away from hills and buildings. You can also drag it from the toolbar.',
+      wind: 'Tap a green tile to build a wind farm: by hills or on the coast. Flat land inland is poor. You can also drag it from the toolbar.',
       battery: 'Tap open land to build a battery, or drag it from the toolbar. It cables itself to a grid if one is close.',
       link: 'Tap where the interconnector starts.',
       guard: 'Tap a cable joint to protect it.',
@@ -2764,6 +2889,141 @@
     hudCache = '';
   }
 
+  // ---------------------------------------------------------------- what if this cable fails?
+  // Press and hold a cable: the game pauses and shows what every other cable
+  // would carry if it tripped, and how far a cascade would spread from there.
+  let whatIf = null;
+
+  function predictFailure(e0) {
+    const removed = [e0];
+    removeEdge(e0);
+    solveFlow();
+    const first = new Map();
+    for (const e of G.edges.values()) first.set(e, e.load);
+    const chain = [];
+    for (let k = 0; k < 12; k++) {
+      let worst = null;
+      for (const e of G.edges.values()) {
+        if (e.load > 1 && !G.guard[e.a] && !G.guard[e.b] && (!worst || e.load > worst.load)) worst = e;
+      }
+      if (!worst) break;
+      chain.push({ e: worst, load: worst.load, burn: worst.kind === 'land' && worst.load >= BURN_LOAD });
+      removeEdge(worst);
+      removed.push(worst);
+      solveFlow();
+    }
+    const after = new Map(G.towns.map((t) => [t, t.served]));
+    for (const e of removed) linkEdge(e);
+    solveFlow();
+    G.fver = G.gver;
+    return { e: e0, first, chain, after };
+  }
+
+  function openWhatIf(a, c, wx, wy) {
+    let e0 = null, bd = Infinity;
+    for (const e of G.adj[c].values()) {
+      const d = Math.hypot((tx(e.a) + tx(e.b)) / 2 + 0.5 - wx, (ty(e.a) + ty(e.b)) / 2 + 0.5 - wy);
+      if (d < bd) { bd = d; e0 = e; }
+    }
+    if (!e0) return;
+    solveFlow();
+    const flow = Math.abs(e0.flow);
+    whatIf = { ...predictFailure(e0), wasPaused: G.paused, flow };
+    a.tool = 'whatif';
+    endStroke(a.st);
+    G.paused = true;
+    hudCache = '';
+    if (navigator.vibrate) { try { navigator.vibrate(15); } catch (err) { /* not allowed */ } }
+    const over = [...whatIf.first.values()].filter((l) => l > 1).length;
+    const burns = whatIf.chain.filter((x) => x.burn).length;
+    const hit = G.towns.filter((t) => whatIf.after.get(t) < BROWNOUT_OK && whatIf.after.get(t) < t.served - 0.05);
+    const dimmed = hit.length;
+    const worst = hit.reduce((m, t) => Math.min(m, whatIf.after.get(t)), 1);
+    const towns = (n) => `${n} ${n === 1 ? 'town' : 'towns'}`;
+    let text = `This cable carries ${mw(flow)} MW. `;
+    if (!over && !dimmed) text += 'If it failed, the rest of the grid would cope.';
+    else if (!over) text += `If it failed, ${towns(dimmed)} would drop below ${Math.round(BROWNOUT_OK * 100)}% power, some to ${Math.round(worst * 100)}%, because nothing else carries this power to them. A second route would protect them.`;
+    else {
+      text += `If it failed, ${over} other ${over === 1 ? 'cable' : 'cables'} would overload`;
+      if (whatIf.chain.length > 1) text += `, setting off a cascade of ${whatIf.chain.length} trips${burns ? `, ${burns} of them burnouts` : ''}`;
+      else if (whatIf.chain.length === 1) text += whatIf.chain[0].burn ? ', and one would burn out' : ', and one would trip';
+      text += dimmed ? `, and ${towns(dimmed)} would drop below ${Math.round(BROWNOUT_OK * 100)}% power, some to ${Math.round(worst * 100)}%.` : '.';
+      text += ' More strands on the cables marked in red, or a second route, would protect it.';
+    }
+    coach(text);
+    if (tut && tut.cur && tut.cur.id === 'whatif') tut.held = true;
+  }
+
+  function closeWhatIf() {
+    if (!whatIf) return;
+    G.paused = whatIf.wasPaused;
+    whatIf = null;
+    hudCache = '';
+    if (tut && tut.cur) showTipCard(tut.cur); else coach(null);
+  }
+
+  function drawWhatIf() {
+    if (!whatIf) return;
+    const s = cam.s;
+    const { e, first, chain, after } = whatIf;
+    ctx.fillStyle = 'rgba(8,10,18,0.62)';
+    ctx.fillRect(0, 0, view.w, view.h);
+    ctx.lineCap = 'round';
+    const inChain = new Set(chain.map((x) => x.e));
+    for (const x of G.edges.values()) {
+      if (x === e || inChain.has(x)) continue;
+      const L = first.has(x) ? first.get(x) : x.load;
+      ctx.strokeStyle = rgba(loadRgb(L), L > 1 ? 1 : 0.75);
+      ctx.lineWidth = s * (0.1 + 0.06 * (x.kind === 'link' ? 2 : x.lvl));
+      ctx.beginPath(); if (x.kind === 'link') linkPath(x); else seg(x); ctx.stroke();
+    }
+    // the cable that fails
+    ctx.save();
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = s * 0.16;
+    ctx.setLineDash([s * 0.12, s * 0.12]);
+    ctx.beginPath(); if (e.kind === 'link') linkPath(e); else seg(e); ctx.stroke();
+    ctx.restore();
+    // each cable the cascade would take out, numbered in order
+    chain.forEach((x, k) => {
+      ctx.save();
+      ctx.strokeStyle = x.burn ? '#ff3b2f' : PAL.hot;
+      ctx.lineWidth = s * 0.16;
+      ctx.setLineDash([s * 0.1, s * 0.1]);
+      ctx.beginPath(); if (x.e.kind === 'link') linkPath(x.e); else seg(x.e); ctx.stroke();
+      ctx.restore();
+      const mx = sx((tx(x.e.a) + tx(x.e.b)) / 2 + 0.5), my = sy((ty(x.e.a) + ty(x.e.b)) / 2 + 0.5);
+      ctx.fillStyle = PAL.hot;
+      ctx.beginPath(); ctx.arc(mx, my, Math.max(9, s * 0.28), 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#fff';
+      ctx.font = `700 ${Math.round(Math.max(11, s * 0.3))}px ui-rounded, system-ui, sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(String(k + 1), mx, my + 0.5);
+      ctx.textAlign = 'start';
+    });
+    for (const [x, L] of first) {
+      if (L <= 1 || inChain.has(x)) continue;
+      drawLabel(sx((tx(x.a) + tx(x.b)) / 2 + 0.5), sy((ty(x.a) + ty(x.b)) / 2 + 0.5) - s * 0.2, `${Math.round(L * 100)}%`, '#ff8a6b');
+    }
+    const ex = sx((tx(e.a) + tx(e.b)) / 2 + 0.5), ey = sy((ty(e.a) + ty(e.b)) / 2 + 0.5);
+    drawLabel(ex, ey - s * 0.3, 'if this fails', '#ffffff');
+    for (const g of G.gens) drawGen(g);
+    for (const t of G.towns) {
+      const real = t.lit;
+      const will = after.has(t) ? after.get(t) : t.lit;
+      t.lit = will;
+      drawTown(t);
+      t.lit = real;
+      if (will < BROWNOUT_OK && will < t.served - 0.05) {
+        // ring the towns this failure would hurt, thicker the worse it gets
+        ctx.strokeStyle = PAL.hot;
+        ctx.lineWidth = Math.max(1.5, s * (0.05 + 0.1 * (1 - will)));
+        ctx.beginPath(); ctx.arc(sx(tx(t.i) + 0.5), sy(ty(t.i) + 0.5), s * (t.home ? 0.45 : 0.85), 0, Math.PI * 2); ctx.stroke();
+      }
+    }
+  }
+
   // ---------------------------------------------------------------- what's on this town's grid
   // Tap a town: the game pauses, everything else fades, and its grid lights up.
   let inspect = null;
@@ -2827,7 +3087,7 @@
   const TIPS = [
     {
       id: 'place', pause: true,
-      text: `This town needs power. Drag Coal from the toolbar onto open land, or tap Coal and then tap the land. Coal plants have to be more than ${COAL_CLEAR} tiles from a town. A cable to the town is laid for you if it’s close.`,
+      text: `This town needs power. Drag Coal from the toolbar onto a green tile: coal plants need water beside them for cooling, more than ${COAL_CLEAR} tiles from a town. A cable to the town is laid for you if it’s close.`,
       ready: () => G.time > 0.3 || G.paused,
       until: () => G.gens.length > 0,
       hl: () => G.towns.slice(0, 1).map((t) => ({ x: tx(t.i) + 0.5, y: ty(t.i) + 0.5, r: 1 })),
@@ -2848,6 +3108,13 @@
       id: 'hot', pause: true, btn: 'Got it',
       text: 'This cable is near its limit. If it stays red, its breaker trips and its power moves onto the other cables, which can trip too. Add a strand, or give the power another route.',
       ready: (done) => done.has('flow') && [...G.edges.values()].some((e) => e.load > 0.85),
+      hl: () => { const e = hottest(); return e ? [{ x: (tx(e.a) + tx(e.b)) / 2 + 0.5, y: (ty(e.a) + ty(e.b)) / 2 + 0.5, r: 0.8 }] : []; },
+    },
+    {
+      id: 'whatif', pause: true, btn: 'Later',
+      text: 'Press and hold that busy cable. You’ll see what every other cable would carry if it failed, and how far a cascade would spread.',
+      ready: (done) => done.has('hot'),
+      until: () => tut.held && !whatIf,
       hl: () => { const e = hottest(); return e ? [{ x: (tx(e.a) + tx(e.b)) / 2 + 0.5, y: (ty(e.a) + ty(e.b)) / 2 + 0.5, r: 0.8 }] : []; },
     },
     {
@@ -2913,7 +3180,7 @@
     if (!inspect) coach(null);
   }
   function tutTick() {
-    if (!tut || !G || G.demo || G.over || modal || inspect) return;
+    if (!tut || !G || G.demo || G.over || modal || inspect || whatIf) return;
     if (tut.cur) {
       if (tut.cur.until && tut.cur.until()) finishTip();
       return;
@@ -3292,9 +3559,9 @@
 
   // exposed for testing in the browser console
   window.__livewire = {
-    get G() { return G; }, get tut() { return tut; }, get inspect() { return inspect; }, MAPS, GEN,
+    get G() { return G; }, get tut() { return tut; }, get inspect() { return inspect; }, get whatIf() { return whatIf; }, MAPS, GEN,
     step, render, solveFlow, tryConnect, endStroke, newStroke, placeGen, placeCheck, placeLink, placeGuard, eraseAt,
-    restoreTrip, resetTrip, buildStation, autoWirePath, startNew, save, load, undo, showUpgrade, openInspect, closeInspect, idx, tx, ty, cheb, rough, capOf,
+    restoreTrip, resetTrip, buildStation, autoWirePath, siteFactor, startNew, save, load, undo, showUpgrade, openInspect, closeInspect, idx, tx, ty, cheb, rough, capOf,
     getProgress, sx, sy, cam, user, dayPhase, sun,
   };
 })();
