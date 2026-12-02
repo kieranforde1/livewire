@@ -3274,8 +3274,12 @@
   // ---------------------------------------------------------------- lifecycle
   function measure() {
     view.dpr = Math.min(3, window.devicePixelRatio || 1);
-    view.w = window.innerWidth;
-    view.h = window.innerHeight;
+    // size from the canvas's real on-screen box, not window.innerWidth/Height:
+    // on iPad Safari/PWA those can differ from the fixed layout box, which
+    // stretches the drawing and shifts taps away from what's shown
+    const box = canvas.getBoundingClientRect();
+    view.w = box.width || window.innerWidth;
+    view.h = box.height || window.innerHeight;
     canvas.width = Math.round(view.w * view.dpr);
     canvas.height = Math.round(view.h * view.dpr);
     view.top = el.top.hidden ? 0 : el.top.getBoundingClientRect().bottom;
@@ -3291,7 +3295,10 @@
       else view.bottom = view.h - bar.top + 6;
     }
   }
-  window.addEventListener('resize', () => { measure(); camSnap = true; });
+  const remeasure = () => { measure(); camSnap = true; };
+  window.addEventListener('resize', remeasure);
+  window.addEventListener('orientationchange', () => setTimeout(remeasure, 250));
+  if (window.visualViewport) window.visualViewport.addEventListener('resize', remeasure);
 
   document.addEventListener('visibilitychange', () => {
     if (document.hidden && G && !G.over) {
