@@ -34,15 +34,17 @@
   const LOCK_STEP = 5;          // and this much longer each time the same cable trips again
   const TRIP_MEMORY = 40;       // a cable that hasn't tripped for this long starts its count again
   const BURN_LOAD = 1.75;       // tripping at this load or more burns the cable out
+  const NEW_CABLE_GRACE = 12;  // a cable laid this recently trips instead of burning out
   const BURN_TRIPS = 3;         // and so does a third trip in a row
   const LOSS_RATE = 0.03;       // share of its power a full cable loses as heat, per tile
   const LINK_LOSS = 0.01;
   const CASCADE_GAP = 0.7;      // seconds between one trip and the next, so a cascade can be followed
   const DARK_FILL = 1 / 25;     // a town with no power at all goes dark in 25 s
   const DARK_DRAIN = 1 / 20;
+  const CUT_FILL = 1 / 60;       // a town cut off by a broken cable gets longer: 60 s
   const BROWNOUT_OK = 0.9;      // towns getting at least this share of their power just flicker
-  const GRACE = 14;             // seconds a new town waits before its timer starts
-  const HOME_GRACE = 10;        // and a new home
+  const GRACE = 30;             // seconds a new town waits before its timer starts
+  const HOME_GRACE = 22;       // and a new home
   const HOLD_MS = 450;          // press and hold a cable this long to see what happens if it fails
   const AUTO_WIRE_MAX = 9;     // a new power station is cabled to a grid this close, by itself
   const HOME_MW = 0.7;
@@ -53,7 +55,7 @@
   const SOLVE_EVERY = 0.2;
   const COAL_CLEAR = 2;         // coal plants stay more than this many tiles from a town
   const START_CABLE = 40;
-  const DAILY_CABLE = 38;
+  const DAILY_CABLE = 24;
   const GEN = {
     coal: { max: 8, name: 'coal plant', plural: 'coal plants' },
     solar: { max: 7, name: 'solar farm', plural: 'solar farms' },
@@ -105,9 +107,9 @@
       rivers: [{ axis: 'v', pos: 0.4 }, { axis: 'h', pos: 0.58 }], lakes: 0, hills: 0, sea: 2, under: 0,
     },
     {
-      id: 'ohmstone', name: 'Ohmstone', seed: 2231, target: 2200, demand: 1, swing: 0.36, solarDay: 2, windDay: 3,
+      id: 'ohmstone', name: 'Ohmstone', seed: 2231, target: 2000, demand: 1, swing: 0.36, solarDay: 2, windDay: 3,
       blurb: 'Hills get in the way. Go round them or under them.',
-      rivers: [{ axis: 'v', pos: 0.66 }], lakes: 0, hills: 6, sea: 1, under: 1,
+      rivers: [{ axis: 'v', pos: 0.66 }], lakes: 0, hills: 6, sea: 1, under: 2,
     },
     {
       id: 'faradale', name: 'Faradale', seed: 9067, target: 2500, demand: 1.15, swing: 0.4, solarDay: 2, windDay: 3,
@@ -222,8 +224,7 @@
       time: 0, day: 1, dayT: 0, score: 0,
       speed: 1, paused: false, over: false, targetHit: false,
       bounds: { x0: 0, y0: 0, x1: W - 1, y1: H - 1 },
-      nextTown: 40,
-      nextHome: 14,
+      wave: newWave(1, 12),
       peak: null,      // tonight's evening peak: { day, min } while it's on
       lastPeak: null,  // how the last one went, for the day summary
       peakStreak: 0,
@@ -340,8 +341,10 @@
     return seen;
   }
 
-  function spawnTown(first) {
+  function siteOk(i) { return i >= 0 && !rough(i) && !G.occ[i]; }
+  function spawnTown(first, at) {
     const B = G.bounds;
+    if (at !== undefined && at !== null && siteOk(at)) return placeTown(at);
     const spare = G.res.sea + G.res.under > 0;
     const reach = first || spare ? null : reachableLand();
     const mx = (B.x0 + B.x1) / 2, my = (B.y0 + B.y1) / 2;
@@ -362,6 +365,19 @@
       if (score > bestScore) { bestScore = score; best = i; }
     }
     if (best < 0) return null;
+    return placeTown(best);
+  }
+  // pick a site without building, for tomorrow's town
+  function planTown() {
+    const t = spawnTown(false);
+    if (!t) return null;
+    G.towns = G.towns.filter((x) => x !== t);
+    G.occ[t.i] = null;
+    G.nextId--;
+    graphChanged();
+    return t.i;
+  }
+  function placeTown(best) {
     const t = { id: G.nextId++, i: best, bornDay: G.day, born: G.time, need: 0, served: 0, draw: 0, lit: 0, dark: 0, grid: -1 };
     G.occ[best] = { kind: 'town', t };
     G.deco[best] = 0;
@@ -397,7 +413,7 @@
       G.deco[i] = 0;
       G.towns.push(h);
       graphChanged();
-      if (!mechTip('homes', 'Towns grow. New homes appear next to towns that have power, and each needs a short cable. A home left without power for too long gives up, and its town takes the blame.')) {
+      if (!mechTip('homes', 'Towns grow. New homes appear next to them and each needs a short cable. A home left without power gives up.')) {
         if (G.towns.filter((t) => t.home).length <= 2) toast('A new home needs a cable.');
       }
       return h;
@@ -419,7 +435,41 @@
       par.dark = Math.min(1, par.dark + HOME_STRIKE);
       par.strikes = (par.strikes || 0) + 1;
       if (par.dark >= 1) { gameOver(par); return; }
-      toast(par.dark > 0.6 ? 'A home gave up waiting for power. Its town is close to going dark.' : 'A home gave up waiting for power. Its town is unhappy.');
+      toast(par.dark > 0.6 ? 'A home gave up waiting for power. Its town is close to going dark.' : 'A home gave up waiting for power.');
+    }
+  }
+
+  // Growth comes in a wave at the start of each day, then stops. The rest of the
+  // day is for planning, strengthening the grid and getting through the peak.
+  const WAVE_LEN = 26;          // seconds a day's growth takes to arrive
+  function newWave(day, delay) {
+    const towns = day < 2 ? 0 : day < 5 ? (day % 2 === 0 ? 1 : 0) : 1;
+    return { homes: Math.min(8, 3 + Math.floor(day / 2)), towns, gap: delay, left: WAVE_LEN + delay };
+  }
+  function growthStep(dt) {
+    // after the evening peak, mark where tomorrow's town will go
+    if (G.plan === undefined) G.plan = null;
+    if (G.plan === null && G.dayT > 46 && newWave(G.day + 1, 0).towns > 0) {
+      G.plan = planTown();
+      if (G.plan !== null) toast('A new town will appear at the marked spot tomorrow.');
+    }
+    const w = G.wave;
+    if (!w || w.left <= 0) return;
+    w.left -= dt;
+    if (w.homes + w.towns <= 0) return;
+    w.gap -= dt;
+    if (w.gap > 0) return;
+    const n = w.homes + w.towns;
+    // a town lands first, then homes; if nothing can grow yet, try again shortly
+    const made = w.towns > 0 ? spawnTown(false, G.plan) : spawnHome();
+    if (made && w.towns > 0) G.plan = null;
+    if (made) {
+      if (w.towns > 0) w.towns--; else w.homes--;
+
+      w.gap = (WAVE_LEN / (n + 1)) * rnd(0.6, 1.2);
+    } else {
+      if (w.towns > 0) w.towns--; // no room for a town: drop it rather than stall
+      w.gap = 3;
     }
   }
 
@@ -594,7 +644,7 @@
   // ---------------------------------------------------------------- graph
   function edgeLen(a, b) { return Math.hypot(tx(a) - tx(b), ty(a) - ty(b)); }
   function addEdge(a, b, kind, lvl = 1, run = 0) {
-    const e = { a, b, kind, lvl, run, len: edgeLen(a, b), flow: 0, load: 0, heat: 0 };
+    const e = { a, b, kind, lvl, run, len: edgeLen(a, b), flow: 0, load: 0, heat: 0, born: G.time };
     linkEdge(e);
     return e;
   }
@@ -779,8 +829,8 @@
 
   function buildWithFeedback(type, c) {
     const r = buildStation(type, c);
-    if (r === 'ok-cable') toast('Built, but there isn’t enough cable to connect it yet.');
-    else if (r === 'ok-none') toast('Built. Nothing is close enough to connect to, so drag a cable to a grid.');
+    if (r === 'ok-cable') toast('Built, but you have no cable left to connect it.');
+    else if (r === 'ok-none') toast('Built. Drag a cable from it to a grid.');
     else if (r !== 'ok') { feedback(r); return false; }
     if (!hasStation(type) && tool === type) setTool("cable");
     return true;
@@ -1031,7 +1081,8 @@
     const loadNow = e.load;
     e.trips = G.time - (e.lastTrip === undefined ? -999 : e.lastTrip) < TRIP_MEMORY ? (e.trips || 0) + 1 : 1;
     e.lastTrip = G.time;
-    const burn = e.kind === 'land' && (loadNow >= BURN_LOAD || e.trips >= BURN_TRIPS);
+    const fresh = G.time - (e.born === undefined ? -999 : e.born) < NEW_CABLE_GRACE;
+    const burn = e.kind === 'land' && ((loadNow >= BURN_LOAD && !fresh) || e.trips >= BURN_TRIPS);
     removeEdge(e);
     e.heat = 0; e.flow = 0; e.load = 0;
     const mx = (tx(e.a) + tx(e.b)) / 2 + 0.5, my = (ty(e.a) + ty(e.b)) / 2 + 0.5;
@@ -1052,7 +1103,7 @@
       G.fver = G.gver;
       sfx('cascade');
       const why = loadNow >= BURN_LOAD ? `It was carrying ${Math.round(loadNow * 100)}% of what it’s rated for.` : 'It tripped three times in a row.';
-      if (!mechTip('burn', `A cable burned out. ${why} It’s gone, strands and all, so you’ll need to lay it again. More strands, or another route, stop this happening.`)) toast(`A cable burned out. ${why}`);
+      if (!mechTip('burn', `A cable burned out and is gone. ${why} Lay it again with more strands, or take another route.`)) toast(`A cable burned out. ${why}`);
       return;
     }
     const lock = LOCK_BASE + LOCK_STEP * (e.trips - 1);
@@ -1067,9 +1118,9 @@
     solveFlow();
     G.fver = G.gver;
     sfx(G.chain >= 2 ? 'cascade' : 'trip');
-    if (G.chain === 3) { G.shake = 0.35; toast('Cascade! Power keeps moving onto cables that can’t take it.'); }
-    else if (!mechTip('trip', `A cable carried too much for too long and its breaker tripped. Its power moved straight onto the other cables, which can trip too. The breaker is locked for ${LOCK_BASE} seconds, then you can tap the gap to reset it. Each time the same cable trips, the lock lasts longer, and a third trip burns it out.`)) {
-      if (G.chain < 2) toast(e.trips > 1 ? `That cable tripped again. Locked for ${lock} seconds. One more trip and it burns out.` : 'A cable tripped. Tap the gap to reset it once the lock ends.');
+    if (G.chain === 3) { G.shake = 0.35; toast('The overload is spreading to other cables.'); }
+    else if (!mechTip('trip', `A cable was overloaded and tripped. Its power moved onto other cables, which can trip too. Tap the gap to reset it after ${LOCK_BASE} seconds. A third trip burns it out.`)) {
+      if (G.chain < 2) toast(e.trips > 1 ? `Tripped again. Locked for ${lock} seconds. One more trip and it burns out.` : 'A cable tripped. Tap the gap to reset it when the lock ends.');
     }
   }
 
@@ -1111,7 +1162,15 @@
       }
       const graced = G.time - t.born < (t.home ? HOME_GRACE : GRACE);
       // a slight dimming is tolerated; the timer runs once a town drops below BROWNOUT_OK
-      if (t.served < BROWNOUT_OK && !graced) t.dark += (DARK_FILL * (BROWNOUT_OK - t.served) * dt) / BROWNOUT_OK;
+      // a town that had power and lost its link to every station gets longer, and a warning
+      const cut = t.wasLit && (t.grid < 0 || !G.comps[t.grid] || !G.comps[t.grid].gens.length);
+      if (cut && !t.cutWarned && !t.home) {
+        t.cutWarned = true;
+        toast('A town has been cut off from its power. Reconnect it.');
+        sfx('dusk');
+      }
+      if (!cut && t.served > 0.5) t.cutWarned = false;
+      if (t.served < BROWNOUT_OK && !graced) t.dark += ((cut ? CUT_FILL : DARK_FILL) * (BROWNOUT_OK - t.served) * dt) / BROWNOUT_OK;
       else t.dark = Math.max(0, t.dark - DARK_DRAIN * dt);
       if (t.dark >= 1) {
         if (t.home) { abandonHome(t); if (G.over) return; continue; }
@@ -1140,19 +1199,10 @@
     for (const sc of G.scorch) sc.left -= dt;
     if (G.scorch.length) G.scorch = G.scorch.filter((sc) => sc.left > 0);
     if (G.day >= 2 && G.losses > 0.12 * (G.delivered + G.losses) && G.losses > 1.5) {
-      mechTip('loss', 'Busy cables waste power as heat. The fuller and longer a cable is, the more it loses, and the grid has to make extra to cover it. Adding strands, or building closer to towns, cuts the waste. Tap the gauge to see how much is lost.');
+      mechTip('loss', 'Busy cables lose power as heat. Long, full cables lose the most. Extra strands or shorter routes cut the loss. Tap the gauge to see it.');
     }
 
-    G.nextTown -= dt;
-    if (G.nextTown <= 0) {
-      spawnTown(false);
-      G.nextTown = Math.max(20, 45 - 2.5 * (G.day - 1)) * rnd(0.8, 1.2);
-    }
-    G.nextHome -= dt;
-    if (G.nextHome <= 0) {
-      spawnHome();
-      G.nextHome = Math.max(4, 8 - 0.35 * (G.day - 1)) * rnd(0.7, 1.3);
-    }
+    growthStep(dt);
 
     for (const f of G.fx) f.t += dt;
     G.fx = G.fx.filter((f) => f.t < (f.life || 0.8));
@@ -1165,9 +1215,9 @@
       const n = G.gens.filter((g) => g.type === 'solar' && G.adj[g.i].size).length;
       if (n) { G.duskWarn = G.day; toast(`Sunset soon. ${n} solar ${n === 1 ? 'farm stops' : 'farms stop'} just as the evening peak arrives.`); }
     }
-    if (G.budget && G.time > 2) mechTip('budget', `Money budget is on. Power you deliver earns ${money(INCOME * 10)} per 10 MWh, and coal burns some of it as fuel. Cable costs ${money(PRICE.land)} a tile, more over water or through hills, and each power station has its price on the toolbar. Erasing gives back half. Nothing arrives for free each day, so spend on what the grid needs most.`);
-    if (p > PEAK_FROM + 0.02 && p < PEAK_START && G.towns.some((t) => t.grid >= 0)) mechTip('peak', `Each evening, demand peaks just after sunset. The bar under the top shows tonight’s forecast against what your grid could make. Keep every connected town lit through the peak and you earn ${PEAK_BONUS} bonus cable, more for nights in a row.`);
-    if (p > PEAK_START && p < 0.8) mechTip('evening', 'Evening peak. Towns need the most power now, and solar has stopped for the night. Batteries charged during the day help here.');
+    if (G.budget && G.time > 2) mechTip('budget', `Money budget is on. Delivered power earns ${money(INCOME * 10)} per 10 MWh, and coal burns some of it as fuel. Cable costs ${money(PRICE.land)} a tile, more over water or hills. Station prices are on the toolbar. Erasing gives back half.`);
+    if (p > PEAK_FROM + 0.02 && p < PEAK_START && G.towns.some((t) => t.grid >= 0)) mechTip('peak', `Demand peaks every evening after sunset. The bar at the top compares tonight’s peak with what your grid can make. Keep every town lit through it to earn ${PEAK_BONUS} bonus cable.`);
+    if (p > PEAK_START && p < 0.8) mechTip('evening', 'Evening peak. Towns need the most power now and solar has stopped. Batteries help here.');
 
     if (G.dayT >= DAY_LEN) {
       G.dayT -= DAY_LEN;
@@ -1181,7 +1231,7 @@
 
   function deliveries() {
     const d = G.day, m = G.map, out = [];
-    const n = 2 + Math.floor((d - 1) / 2);
+    const n = 1 + Math.floor(d / 3);
     for (let k = 0; k < n; k++) {
       const opts = [['coal', Math.max(0.12, 0.75 - 0.09 * (d - 1))]];
       if (d >= m.solarDay) opts.push(['solar', 0.5]);
@@ -1238,16 +1288,17 @@
       if (held) {
         sfx('held');
         const prize = G.budget ? money(bonus) : `${bonus} cable`;
-        toast(G.peakStreak > 1 ? `Grid held through the peak, ${G.peakStreak} nights running. +${prize}.` : `Grid held through the evening peak. +${prize}.`);
+        toast(G.peakStreak > 1 ? `Peak held, ${G.peakStreak} nights running. +${prize}.` : `Peak held. +${prize}.`);
         G.fx.push({ type: 'held', x: 0, y: 0, t: 0, life: 1.6 });
       } else {
-        toast(`The peak was too much: some towns got only ${Math.round(G.lastPeak.min * 100)}% of what they needed.`);
+        toast(`Peak too much: some towns got only ${Math.round(G.lastPeak.min * 100)}% of the power they needed.`);
       }
     }
   }
 
   function newDay() {
     expandBounds();
+    G.wave = newWave(G.day, 4);
     if (G.budget) { showUpgrade([]); return; }
     G.res.cable += DAILY_CABLE;
     const cards = deliveries();
@@ -1273,11 +1324,11 @@
     if (next) p.unlocked = Math.max(p.unlocked, i + 2);
     setProgress(p);
     if (!isNew) {
-      toast(`Target reached in ${G.map.name}. Play on for a best score.`);
+      toast(`Target reached. Play on for a best score.`);
       return;
     }
     $('#tgTitle').textContent = `${next.name} unlocked`;
-    $('#tgText').textContent = `You delivered ${fmt(G.map.target)} MWh in ${G.map.name}. ${next.name} is next. ${next.blurb}`;
+    $('#tgText').textContent = `You delivered ${fmt(G.map.target)} MWh in ${G.map.name}. Next up: ${next.name}. ${next.blurb}`;
     const go = $('#btnTgNext');
     go.textContent = `Play ${next.name}`;
     go.onclick = () => { save(); closeScreen(); startNew(next); };
@@ -1300,8 +1351,8 @@
     setTimeout(() => {
       if (G !== game) return;
       $('#overWhy').textContent = t.grid < 0
-        ? `A town in ${game.map.name} was never connected, and its lights went out.`
-        : `A town in ${game.map.name} went without enough power for too long, and its lights went out.`;
+        ? `A town was never connected.`
+        : `A town went without power for too long.`;
       $('#overScore').textContent = fmt(score);
       $('#overSub').textContent = `MWh delivered in ${game.day} ${game.day === 1 ? 'day' : 'days'}`;
       $('#overBest').textContent = !prev ? '' : score > prev ? `New best for ${game.map.name}.` : `Best in ${game.map.name}: ${fmt(prev)} MWh`;
@@ -1370,15 +1421,15 @@
     $('#upTitle').textContent = `Day ${G.day}`;
     const lp = G.lastPeak;
     const peakLine = !lp ? '' : lp.held
-      ? `Last night’s peak: the grid held${lp.streak > 1 ? ` (${lp.streak} nights running)` : ''}, +${G.budget ? money(lp.bonus) : `${lp.bonus} cable`}. `
-      : `Last night’s peak: some towns dropped to ${Math.round(lp.min * 100)}%. `;
+      ? `Last night’s peak held${lp.streak > 1 ? ` (${lp.streak} nights running)` : ''}: +${G.budget ? money(lp.bonus) : `${lp.bonus} cable`}. `
+      : `Last night’s peak was too much: some towns got ${Math.round(lp.min * 100)}%. `;
     if (G.budget) {
       const earned = G.money - (G.dayStartMoney === undefined ? MONEY_START : G.dayStartMoney) + (G.spent - (G.dayStartSpent || 0));
       G.dayStartMoney = G.money;
       G.dayStartSpent = G.spent;
-      $('#upText').textContent = `${peakLine}Yesterday the grid earned ${money(earned)} after fuel. You have ${money(G.money)}. Pick one upgrade.`;
+      $('#upText').textContent = `${peakLine}You earned ${money(earned)} after fuel and have ${money(G.money)}. Pick one upgrade.`;
     } else {
-      $('#upText').textContent = `${peakLine}A new day. You get ${DAILY_CABLE} more cable${cards && cards.length ? ` and ${listCards(cards)}` : ''}. Pick one upgrade.`;
+      $('#upText').textContent = `${peakLine}You get ${DAILY_CABLE} more cable${cards && cards.length ? ` and ${listCards(cards)}` : ''}. Pick one upgrade.`;
     }
     const box = $('#choices');
     box.innerHTML = '';
@@ -1394,15 +1445,15 @@
         closeScreen();
         measure();
         save();
-        if (k === 'link') mechTip('link', `Interconnector: tap the Interconnector tool, then tap two points up to ${LINK_RANGE} tiles apart. It jumps over anything and carries ${LINK_CAP} MW.`);
-        if (k === 'guard') mechTip('guard', 'Surge guard: tap a cable joint to protect it. Cables joined there never trip, so a cascade stops there.');
+        if (k === 'link') mechTip('link', `Interconnector: tap the Link tool, then tap two points up to ${LINK_RANGE} tiles apart. It crosses anything and carries ${LINK_CAP} MW.`);
+        if (k === 'guard') mechTip('guard', 'Surge guard: tap a cable joint. Cables joined there never trip.');
       });
       box.appendChild(btn);
     }
     openScreen('sUpgrade');
-    if (cards && cards.includes('solar')) mechTip('solar', 'You have a solar farm. It only works in daylight, and the evening peak comes just after sunset. A battery stores spare daytime power for the evening.', true);
-    else if (cards && cards.includes('wind')) mechTip('wind', 'You have a wind farm. It makes power when the wind blows. Wind farms next to water make more.', true);
-    else if (cards && cards.includes('battery')) mechTip('battery', 'You have a battery. Put it on a grid and it charges from spare power, then gives it back when the grid runs short.', true);
+    if (cards && cards.includes('solar')) mechTip('solar', 'Solar only works in daylight, but demand peaks after sunset. A battery stores spare daytime power.', true);
+    else if (cards && cards.includes('wind')) mechTip('wind', 'Wind farms make power when the wind blows. They do best by water.', true);
+    else if (cards && cards.includes('battery')) mechTip('battery', 'A battery charges from spare power on its grid and gives it back when the grid is short.', true);
   }
 
   // ---------------------------------------------------------------- save / load
@@ -1420,10 +1471,10 @@
       v: 4, map: G.map.id, W: G.W, H: G.H, water, mount, deco, guard, targetHit: G.targetHit,
       edges: allEdges().map((e) => { const t = tripOf.get(e); return [e.a, e.b, e.kind, e.lvl, e.run, t ? t.left : -1, t ? t.lock : 0, e.trips || 0]; }),
       runs: [...G.runs],
-      towns: G.towns.map((t) => [t.i, t.bornDay, t.dark, t.home ? 1 : 0, t.parent ? G.towns.indexOf(t.parent) : -1]), nextHome: G.nextHome, peakStreak: G.peakStreak, lastPeak: G.lastPeak, budget: G.budget, money: G.money, spent: G.spent, dayStartMoney: G.dayStartMoney, dayStartSpent: G.dayStartSpent,
+      towns: G.towns.map((t) => [t.i, t.bornDay, t.dark, t.home ? 1 : 0, t.parent ? G.towns.indexOf(t.parent) : -1]), wave: G.wave, plan: G.plan, peakStreak: G.peakStreak, lastPeak: G.lastPeak, budget: G.budget, money: G.money, spent: G.spent, dayStartMoney: G.dayStartMoney, dayStartSpent: G.dayStartSpent,
       gens: G.gens.map((g) => [g.type, g.i, g.soc]),
       res: G.res, owned: G.owned, time: G.time, day: G.day, dayT: G.dayT, score: G.score,
-      bounds: G.bounds, nextTown: G.nextTown, wind: G.wind, windTarget: G.windTarget, speed: G.speed, nextId: G.nextId,
+      bounds: G.bounds, wind: G.wind, windTarget: G.windTarget, speed: G.speed, nextId: G.nextId,
     };
     try { localStorage.setItem(SAVE_KEY, JSON.stringify(data)); } catch (e) { /* storage unavailable */ }
   }
@@ -1440,7 +1491,7 @@
     for (const i of data.guard) G.guard[i] = 1;
     Object.assign(G, {
       targetHit: !!data.targetHit, time: data.time, day: data.day, dayT: data.dayT, score: data.score, bounds: data.bounds,
-      nextTown: data.nextTown, wind: data.wind, windTarget: data.windTarget, speed: data.speed || 1, nextId: data.nextId,
+      wind: data.wind, windTarget: data.windTarget, speed: data.speed || 1, nextId: data.nextId,
     });
     Object.assign(G.res, data.res);
     G.owned = data.owned || {};
@@ -1457,7 +1508,7 @@
       G.towns.push(t);
     }
     data.towns.forEach((row, k) => { if (row[4] >= 0 && G.towns[row[4]]) G.towns[k].parent = G.towns[row[4]]; });
-    Object.assign(G, { nextHome: data.nextHome || 5, peakStreak: data.peakStreak || 0, lastPeak: data.lastPeak || null, budget: !!data.budget, money: data.money || 0, spent: data.spent || 0, dayStartMoney: data.dayStartMoney, dayStartSpent: data.dayStartSpent || 0 });
+    Object.assign(G, { wave: data.wave || newWave(data.day || 1, 4), plan: data.plan ?? null, peakStreak: data.peakStreak || 0, lastPeak: data.lastPeak || null, budget: !!data.budget, money: data.money || 0, spent: data.spent || 0, dayStartMoney: data.dayStartMoney, dayStartSpent: data.dayStartSpent || 0 });
     for (const [type, i, soc] of data.gens) {
       const g = { id: G.nextId++, type, i, born: -99, out: 0, rate: 0, ang: 0, soc, site: siteFactor(type, i) };
       G.occ[i] = { kind: 'gen', g };
@@ -1984,6 +2035,7 @@
     for (const g of G.gens) drawGen(g);
     for (const t of G.towns) if (!t.home) drawTown(t);
     for (const t of G.towns) if (t.home) drawTown(t);
+    drawPlan();
     drawTrips();
 
     // effects
@@ -2493,6 +2545,22 @@
     ctx.fillRect(cx - w * 0.17, cy + w * 0.05, w * 0.34, w * 0.3);
   }
 
+  // where tomorrow's town will appear
+  function drawPlan() {
+    if (G.plan === null || G.plan === undefined || G.occ[G.plan]) return;
+    const s = cam.s;
+    const cx = sx(tx(G.plan) + 0.5), cy = sy(ty(G.plan) + 0.5);
+    const pulse = 0.5 + 0.5 * Math.sin(G.time * 2.5);
+    ctx.save();
+    ctx.setLineDash([s * 0.18, s * 0.14]);
+    ctx.lineDashOffset = -G.time * s * 0.3;
+    ctx.strokeStyle = rgba(WARM, 0.45 + 0.4 * pulse);
+    ctx.lineWidth = Math.max(1.5, s * 0.07);
+    ctx.beginPath(); ctx.arc(cx, cy, s * 0.62, 0, Math.PI * 2); ctx.stroke();
+    ctx.restore();
+    if (s > 14) drawLabel(cx, cy - s * 0.7, 'Town tomorrow', PAL.lit);
+  }
+
   function drawTown(t) {
     if (t.home) { drawHome(t); return; }
     const s = cam.s;
@@ -2629,7 +2697,7 @@
     scrollHint();
     el.btnPause.innerHTML = G.paused ? ICON_PLAY : ICON_PAUSE;
     el.btnPause.setAttribute('aria-label', G.paused ? 'Play' : 'Pause');
-    el.btnSpeed.textContent = G.speed === 1 ? '1×' : '2×';
+    el.btnSpeed.textContent = `${G.speed}×`;
     document.querySelectorAll('.tool').forEach((b) => b.classList.toggle('active', b.dataset.tool === tool));
   }
 
@@ -2725,8 +2793,8 @@
 
   document.querySelectorAll('.tool').forEach((b) => b.addEventListener('click', () => {
     if (suppressClick) return;
-    if (b.dataset.info === 'sea') { toast('Sea cables are used automatically. Draw a cable across water.'); return; }
-    if (b.dataset.info === 'under') { toast('Underground cables are used automatically. Draw a cable through a hill.'); return; }
+    if (b.dataset.info === 'sea') { toast('Just draw a cable across water to use a sea cable.'); return; }
+    if (b.dataset.info === 'under') { toast('Just draw a cable through a hill to use an underground cable.'); return; }
     const t = b.dataset.tool;
     const k = b.dataset.res;
     if (k && G.budget && PRICE[k] && !hasStation(k)) {
@@ -2743,10 +2811,10 @@
     const hints = {
       cable: 'Drag to lay cable. Drag along a cable again to add a strand.',
       erase: 'Drag over cables to remove them. Tap a power station to pick it back up.',
-      coal: `Tap a green tile to build a coal plant: beside water, more than ${COAL_CLEAR} tiles from a town. You can also drag it from the toolbar.`,
-      solar: 'Tap a green tile to build a solar farm: open land, away from hills and buildings. You can also drag it from the toolbar.',
-      wind: 'Tap a green tile to build a wind farm: by hills or on the coast. Flat land inland is poor. You can also drag it from the toolbar.',
-      battery: 'Tap open land to build a battery, or drag it from the toolbar. It cables itself to a grid if one is close.',
+      coal: `Tap a green tile to build coal. It needs water beside it and must be over ${COAL_CLEAR} tiles from a town.`,
+      solar: 'Tap a green tile to build solar. It needs open land, away from hills and buildings.',
+      wind: 'Tap a green tile to build wind. It does best by hills or on the coast.',
+      battery: 'Tap open land to build a battery.',
       link: 'Tap where the interconnector starts.',
       guard: 'Tap a cable joint to protect it.',
     };
@@ -2754,7 +2822,7 @@
   }));
 
   el.btnPause.addEventListener('click', () => { if (!G) return; G.paused = !G.paused; hudCache = ''; if (G.paused) toast('Paused. You can still build.'); });
-  el.btnSpeed.addEventListener('click', () => { if (!G) return; G.speed = G.speed === 1 ? 2 : 1; hudCache = ''; });
+  el.btnSpeed.addEventListener('click', () => { if (!G) return; G.speed = G.speed >= 3 ? 1 : G.speed + 1; hudCache = ''; });
   $('#btnMenu').addEventListener('click', () => { if (!G) return; save(); openScreen('sMenu'); });
   $('#btnResume').addEventListener('click', () => closeScreen());
   $('#btnRestart').addEventListener('click', () => { closeScreen(); startNew(G.map); });
@@ -2767,7 +2835,7 @@
     toast(`Towns need ${mw(G.demand)} MW and are getting ${mw(G.delivered)} MW. ` +
       (G.losses > 0.1 ? `${mw(G.losses)} MW is lost as heat in busy cables. ` : '') +
       (G.delivered < G.demand - 0.05
-        ? (spare > 0 ? 'There is enough power, but not where it’s needed. Join your grids, or connect the dark towns.' : 'Build more power stations, or store power in batteries.')
+        ? (spare > 0 ? 'There is enough power, but it isn’t reaching every town. Join your grids.' : 'Build more power stations or batteries.')
         : `Spare: ${mw(Math.max(0, spare))} MW.`));
   });
   $('#btnTgStay').addEventListener('click', () => closeScreen());
@@ -2977,7 +3045,7 @@
         if (e.load > 1 && !G.guard[e.a] && !G.guard[e.b] && (!worst || e.load > worst.load)) worst = e;
       }
       if (!worst) break;
-      chain.push({ e: worst, load: worst.load, burn: worst.kind === 'land' && worst.load >= BURN_LOAD });
+      chain.push({ e: worst, load: worst.load, burn: worst.kind === 'land' && worst.load >= BURN_LOAD && !(G.time - (worst.born ?? -999) < NEW_CABLE_GRACE) });
       removeEdge(worst);
       removed.push(worst);
       solveFlow();
@@ -3157,7 +3225,7 @@
   const TIPS = [
     {
       id: 'place', pause: true,
-      text: `This town needs power. Drag Coal from the toolbar onto a green tile: coal plants need water beside them for cooling, more than ${COAL_CLEAR} tiles from a town. A cable to the town is laid for you if it’s close.`,
+      text: `This town needs power. Drag Coal from the toolbar onto the map. Drop it on a green tile: by water, over ${COAL_CLEAR} tiles from the town.`,
       ready: () => G.time > 0.3 || G.paused,
       until: () => G.gens.length > 0,
       hl: () => G.towns.slice(0, 1).map((t) => ({ x: tx(t.i) + 0.5, y: ty(t.i) + 0.5, r: 1 })),
@@ -3171,25 +3239,25 @@
     },
     {
       id: 'flow', btn: 'Got it',
-      text: `The lights are on. Power spreads through every cable it can reach, all at once. One strand of cable carries ${STRAND_CAP} MW. Draw along a cable again to add a strand, up to ${MAX_STRANDS}.`,
+      text: `The lights are on. A strand of cable carries ${STRAND_CAP} MW. Draw along a cable again to add a strand, up to ${MAX_STRANDS}.`,
       ready: (done) => done.has('place') && G.towns.some((t) => t.served > 0),
     },
     {
       id: 'hot', pause: true, btn: 'Got it',
-      text: 'This cable is near its limit. If it stays red, its breaker trips and its power moves onto the other cables, which can trip too. Add a strand, or give the power another route.',
+      text: 'This cable is near its limit. If it stays red it trips and its power moves onto other cables. Add a strand or another route.',
       ready: (done) => done.has('flow') && [...G.edges.values()].some((e) => e.load > 0.85),
       hl: () => { const e = hottest(); return e ? [{ x: (tx(e.a) + tx(e.b)) / 2 + 0.5, y: (ty(e.a) + ty(e.b)) / 2 + 0.5, r: 0.8 }] : []; },
     },
     {
       id: 'whatif', pause: true, btn: 'Later',
-      text: 'Press and hold that busy cable. You’ll see what every other cable would carry if it failed, and how far a cascade would spread.',
+      text: 'Press and hold that cable to see what would happen if it failed.',
       ready: (done) => done.has('hot'),
       until: () => tut.held && !whatIf,
       hl: () => { const e = hottest(); return e ? [{ x: (tx(e.a) + tx(e.b)) / 2 + 0.5, y: (ty(e.a) + ty(e.b)) / 2 + 0.5, r: 0.8 }] : []; },
     },
     {
       id: 'gauge', btn: 'Got it',
-      text: 'The gauge at the top shows power reaching towns against what they need. When a grid is short, every town on it dims and a timer starts. If a town goes fully dark, the game ends.',
+      text: 'The gauge shows power delivered against power needed. A short grid dims its towns and starts a timer. A town that goes dark ends the game.',
       ready: (done) => done.has('flow') && G.time > 20 && G.delivered < G.demand * 0.98,
     },
     {
@@ -3201,7 +3269,7 @@
     },
     {
       id: 'end', btn: 'Play on',
-      get text() { return `Deliver ${fmt(G.map.target)} MWh to unlock the next map. New power stations and cable arrive each day. The tips are under How to play in the menu.`; },
+      get text() { return `Deliver ${fmt(G.map.target)} MWh to unlock the next map. These tips are under How to play in the menu.`; },
       ready: (done) => done.has('flow') && ((done.has('hot') && done.has('gauge')) || G.day >= 4),
     },
   ];
