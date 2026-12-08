@@ -34,12 +34,14 @@
   const LOCK_STEP = 5;          // and this much longer each time the same cable trips again
   const TRIP_MEMORY = 40;       // a cable that hasn't tripped for this long starts its count again
   const BURN_LOAD = 1.75;       // tripping at this load or more burns the cable out
+  const NEW_CABLE_GRACE = 12;  // a cable laid this recently trips instead of burning out
   const BURN_TRIPS = 3;         // and so does a third trip in a row
   const LOSS_RATE = 0.03;       // share of its power a full cable loses as heat, per tile
   const LINK_LOSS = 0.01;
   const CASCADE_GAP = 0.7;      // seconds between one trip and the next, so a cascade can be followed
   const DARK_FILL = 1 / 25;     // a town with no power at all goes dark in 25 s
   const DARK_DRAIN = 1 / 20;
+  const CUT_FILL = 1 / 60;       // a town cut off by a broken cable gets longer: 60 s
   const BROWNOUT_OK = 0.9;      // towns getting at least this share of their power just flicker
   const GRACE = 30;             // seconds a new town waits before its timer starts
   const HOME_GRACE = 22;       // and a new home
@@ -53,7 +55,7 @@
   const SOLVE_EVERY = 0.2;
   const COAL_CLEAR = 2;         // coal plants stay more than this many tiles from a town
   const START_CABLE = 40;
-  const DAILY_CABLE = 26;
+  const DAILY_CABLE = 24;
   const GEN = {
     coal: { max: 8, name: 'coal plant', plural: 'coal plants' },
     solar: { max: 7, name: 'solar farm', plural: 'solar farms' },
@@ -105,9 +107,9 @@
       rivers: [{ axis: 'v', pos: 0.4 }, { axis: 'h', pos: 0.58 }], lakes: 0, hills: 0, sea: 2, under: 0,
     },
     {
-      id: 'ohmstone', name: 'Ohmstone', seed: 2231, target: 2200, demand: 1, swing: 0.36, solarDay: 2, windDay: 3,
+      id: 'ohmstone', name: 'Ohmstone', seed: 2231, target: 2000, demand: 1, swing: 0.36, solarDay: 2, windDay: 3,
       blurb: 'Hills get in the way. Go round them or under them.',
-      rivers: [{ axis: 'v', pos: 0.66 }], lakes: 0, hills: 6, sea: 1, under: 1,
+      rivers: [{ axis: 'v', pos: 0.66 }], lakes: 0, hills: 6, sea: 1, under: 2,
     },
     {
       id: 'faradale', name: 'Faradale', seed: 9067, target: 2500, demand: 1.15, swing: 0.4, solarDay: 2, windDay: 3,
@@ -642,7 +644,7 @@
   // ---------------------------------------------------------------- graph
   function edgeLen(a, b) { return Math.hypot(tx(a) - tx(b), ty(a) - ty(b)); }
   function addEdge(a, b, kind, lvl = 1, run = 0) {
-    const e = { a, b, kind, lvl, run, len: edgeLen(a, b), flow: 0, load: 0, heat: 0 };
+    const e = { a, b, kind, lvl, run, len: edgeLen(a, b), flow: 0, load: 0, heat: 0, born: G.time };
     linkEdge(e);
     return e;
   }
@@ -1079,7 +1081,8 @@
     const loadNow = e.load;
     e.trips = G.time - (e.lastTrip === undefined ? -999 : e.lastTrip) < TRIP_MEMORY ? (e.trips || 0) + 1 : 1;
     e.lastTrip = G.time;
-    const burn = e.kind === 'land' && (loadNow >= BURN_LOAD || e.trips >= BURN_TRIPS);
+    const fresh = G.time - (e.born === undefined ? -999 : e.born) < NEW_CABLE_GRACE;
+    const burn = e.kind === 'land' && ((loadNow >= BURN_LOAD && !fresh) || e.trips >= BURN_TRIPS);
     removeEdge(e);
     e.heat = 0; e.flow = 0; e.load = 0;
     const mx = (tx(e.a) + tx(e.b)) / 2 + 0.5, my = (ty(e.a) + ty(e.b)) / 2 + 0.5;
@@ -1159,7 +1162,15 @@
       }
       const graced = G.time - t.born < (t.home ? HOME_GRACE : GRACE);
       // a slight dimming is tolerated; the timer runs once a town drops below BROWNOUT_OK
-      if (t.served < BROWNOUT_OK && !graced) t.dark += (DARK_FILL * (BROWNOUT_OK - t.served) * dt) / BROWNOUT_OK;
+      // a town that had power and lost its link to every station gets longer, and a warning
+      const cut = t.wasLit && (t.grid < 0 || !G.comps[t.grid] || !G.comps[t.grid].gens.length);
+      if (cut && !t.cutWarned && !t.home) {
+        t.cutWarned = true;
+        toast('A town has been cut off from its power. Reconnect it.');
+        sfx('dusk');
+      }
+      if (!cut && t.served > 0.5) t.cutWarned = false;
+      if (t.served < BROWNOUT_OK && !graced) t.dark += ((cut ? CUT_FILL : DARK_FILL) * (BROWNOUT_OK - t.served) * dt) / BROWNOUT_OK;
       else t.dark = Math.max(0, t.dark - DARK_DRAIN * dt);
       if (t.dark >= 1) {
         if (t.home) { abandonHome(t); if (G.over) return; continue; }
@@ -2686,7 +2697,7 @@
     scrollHint();
     el.btnPause.innerHTML = G.paused ? ICON_PLAY : ICON_PAUSE;
     el.btnPause.setAttribute('aria-label', G.paused ? 'Play' : 'Pause');
-    el.btnSpeed.textContent = G.speed === 1 ? '1×' : '2×';
+    el.btnSpeed.textContent = `${G.speed}×`;
     document.querySelectorAll('.tool').forEach((b) => b.classList.toggle('active', b.dataset.tool === tool));
   }
 
@@ -2811,7 +2822,7 @@
   }));
 
   el.btnPause.addEventListener('click', () => { if (!G) return; G.paused = !G.paused; hudCache = ''; if (G.paused) toast('Paused. You can still build.'); });
-  el.btnSpeed.addEventListener('click', () => { if (!G) return; G.speed = G.speed === 1 ? 2 : 1; hudCache = ''; });
+  el.btnSpeed.addEventListener('click', () => { if (!G) return; G.speed = G.speed >= 3 ? 1 : G.speed + 1; hudCache = ''; });
   $('#btnMenu').addEventListener('click', () => { if (!G) return; save(); openScreen('sMenu'); });
   $('#btnResume').addEventListener('click', () => closeScreen());
   $('#btnRestart').addEventListener('click', () => { closeScreen(); startNew(G.map); });
@@ -3034,7 +3045,7 @@
         if (e.load > 1 && !G.guard[e.a] && !G.guard[e.b] && (!worst || e.load > worst.load)) worst = e;
       }
       if (!worst) break;
-      chain.push({ e: worst, load: worst.load, burn: worst.kind === 'land' && worst.load >= BURN_LOAD });
+      chain.push({ e: worst, load: worst.load, burn: worst.kind === 'land' && worst.load >= BURN_LOAD && !(G.time - (worst.born ?? -999) < NEW_CABLE_GRACE) });
       removeEdge(worst);
       removed.push(worst);
       solveFlow();
