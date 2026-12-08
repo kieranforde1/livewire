@@ -302,7 +302,7 @@
 <div class="screen" id="sTitle">
   <div class="card">
     <h1>Livewire</h1>
-    <p class="lede">Run cables so every town keeps its lights on.</p>
+    <p class="lede">Connect power stations to towns and keep the lights on.</p>
     <button class="btn" id="btnContinue" hidden>Continue</button>
     <button class="btn" id="btnNew">New game</button>
     <button class="btn secondary" id="btnHowTitle">How to play</button>
@@ -317,14 +317,11 @@
   <div class="card">
     <h2>How to play</h2>
     <ul class="steps">
-      <li><span class="n">1</span><span>Drag a power station from the toolbar onto open land, or tap it and then tap the land. Green tiles are good sites, red ones poor. If a grid is close, a cable is laid for you.</span></li>
-      <li><span class="n">2</span><span>Drag cables to join power stations to towns. Power spreads through every cable it can reach, all at once. Towns grow: new homes appear next to them and each needs a short cable. A home left without power gives up, and its town takes the blame.</span></li>
-      <li><span class="n">3</span><span>One strand of cable carries 5 MW. Draw along a cable again to add a strand, up to 3. Busy cables waste power as heat, more the fuller and longer they are, and extra strands cut the waste.</span></li>
-      <li><span class="n">4</span><span>Cables turn amber, then red, when they carry too much. If one stays red, its breaker trips and its power moves onto other cables, which can trip too. The breaker locks for a few seconds, then you can tap the gap to reset it. A cable that trips badly overloaded, or three times in a row, burns out and is gone.</span></li>
-      <li><span class="n">5</span><span>The gauge at the top shows power reaching towns against what they need. When a grid is short, the towns at the far end of its weakest lines dim first and their timers start. If a town goes fully dark, the game ends.</span></li>
-      <li><span class="n">6</span><span>Coal runs day and night, but needs water beside it for cooling and has to be more than 2 tiles from a town. Solar runs in daylight and wants open land, away from hills and buildings. Wind comes and goes, and does best by hills or on the coast. Batteries store spare power and give it back when the grid is short. The best sites are often far from towns, so plan your long lines.</span></li>
-      <li><span class="n">7</span><span>Towns need the least power at night and the most in the evening, just after sunset. From the afternoon, a bar shows tonight&rsquo;s forecast. Keep every town lit through the peak to earn bonus cable.</span></li>
-      <li><span class="n">8</span><span>Each day brings more cable, new power stations and an upgrade. Tap a town, a power station or a cable to see how it&rsquo;s doing. Undo is at the bottom left. Pinch to zoom.</span></li>
+      <li><span class="n">1</span><span>Drag a power station onto open land. Green tiles are good spots, red ones are poor. It cables itself to a grid if one is close.</span></li>
+      <li><span class="n">2</span><span>Drag from a station or a town to lay cable between them. Towns grow, and each new home needs a short cable.</span></li>
+      <li><span class="n">3</span><span>Each strand of cable carries 5 MW. Drag along a cable again to add a strand, up to 3. Cables go amber, then red, when overloaded. A red cable trips, and its power moves onto other cables. Tap the gap to reset it.</span></li>
+      <li><span class="n">4</span><span>The gauge at the top shows power delivered against power needed. A town that stays dark for too long ends the game.</span></li>
+      <li><span class="n">5</span><span>Demand peaks just after sunset. Get every town through the peak to earn bonus cable. Each day brings new stations and an upgrade.</span></li>
     </ul>
     <button class="btn" id="btnHelpDone">Got it</button>
   </div>
@@ -334,7 +331,7 @@
 <div class="screen" id="sUpgrade">
   <div class="card">
     <h2 id="upTitle">Day 2</h2>
-    <p id="upText">A new day. You get 15 more cable tiles. Pick one upgrade.</p>
+    <p id="upText">New day. Pick one upgrade.</p>
     <div class="choices" id="choices"></div>
   </div>
 </div>
@@ -349,7 +346,7 @@
     <button class="btn secondary" id="btnMenuMaps">Choose a map</button>
     <button class="btn secondary" id="btnSound">Sound: on</button>
     <button class="btn secondary budget-toggle" aria-describedby="budgetNote">Money budget: off</button>
-    <p class="small" id="budgetNote">Prototype. Pay for cable and power stations with money earned from the power you deliver, instead of getting them each day. Starts with your next new game.</p>
+    <p class="small" id="budgetNote">Prototype. Earn money from the power you deliver and spend it on cable and stations, instead of getting them free each day. Applies to your next new game.</p>
     <div class="offline" id="offline2"><i></i><span></span></div>
   </div>
 </div>
