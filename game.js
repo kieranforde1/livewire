@@ -41,8 +41,8 @@
   const DARK_FILL = 1 / 25;     // a town with no power at all goes dark in 25 s
   const DARK_DRAIN = 1 / 20;
   const BROWNOUT_OK = 0.9;      // towns getting at least this share of their power just flicker
-  const GRACE = 14;             // seconds a new town waits before its timer starts
-  const HOME_GRACE = 10;        // and a new home
+  const GRACE = 30;             // seconds a new town waits before its timer starts
+  const HOME_GRACE = 22;       // and a new home
   const HOLD_MS = 450;          // press and hold a cable this long to see what happens if it fails
   const AUTO_WIRE_MAX = 9;     // a new power station is cabled to a grid this close, by itself
   const HOME_MW = 0.7;
@@ -222,8 +222,7 @@
       time: 0, day: 1, dayT: 0, score: 0,
       speed: 1, paused: false, over: false, targetHit: false,
       bounds: { x0: 0, y0: 0, x1: W - 1, y1: H - 1 },
-      nextTown: 40,
-      nextHome: 14,
+      wave: newWave(1, 12),
       peak: null,      // tonight's evening peak: { day, min } while it's on
       lastPeak: null,  // how the last one went, for the day summary
       peakStreak: 0,
@@ -420,6 +419,33 @@
       par.strikes = (par.strikes || 0) + 1;
       if (par.dark >= 1) { gameOver(par); return; }
       toast(par.dark > 0.6 ? 'A home gave up waiting for power. Its town is close to going dark.' : 'A home gave up waiting for power. Its town is unhappy.');
+    }
+  }
+
+  // Growth comes in a wave at the start of each day, then stops. The rest of the
+  // day is for planning, strengthening the grid and getting through the peak.
+  const WAVE_LEN = 26;          // seconds a day's growth takes to arrive
+  function newWave(day, delay) {
+    const towns = day < 2 ? 0 : day < 5 ? (day % 2 === 0 ? 1 : 0) : 1;
+    return { homes: Math.min(8, 3 + Math.floor(day / 2)), towns, gap: delay, left: WAVE_LEN + delay };
+  }
+  function growthStep(dt) {
+    const w = G.wave;
+    if (!w || w.left <= 0) return;
+    w.left -= dt;
+    if (w.homes + w.towns <= 0) return;
+    w.gap -= dt;
+    if (w.gap > 0) return;
+    const n = w.homes + w.towns;
+    // a town lands first, then homes; if nothing can grow yet, try again shortly
+    const made = w.towns > 0 ? spawnTown(false) : spawnHome();
+    if (made) {
+      if (w.towns > 0) w.towns--; else w.homes--;
+      if (w.towns === 0 && made.home === undefined && G.day > 1) toast('A new town has appeared.');
+      w.gap = (WAVE_LEN / (n + 1)) * rnd(0.6, 1.2);
+    } else {
+      if (w.towns > 0) w.towns--; // no room for a town: drop it rather than stall
+      w.gap = 3;
     }
   }
 
@@ -1143,16 +1169,7 @@
       mechTip('loss', 'Busy cables waste power as heat. The fuller and longer a cable is, the more it loses, and the grid has to make extra to cover it. Adding strands, or building closer to towns, cuts the waste. Tap the gauge to see how much is lost.');
     }
 
-    G.nextTown -= dt;
-    if (G.nextTown <= 0) {
-      spawnTown(false);
-      G.nextTown = Math.max(20, 45 - 2.5 * (G.day - 1)) * rnd(0.8, 1.2);
-    }
-    G.nextHome -= dt;
-    if (G.nextHome <= 0) {
-      spawnHome();
-      G.nextHome = Math.max(4, 8 - 0.35 * (G.day - 1)) * rnd(0.7, 1.3);
-    }
+    growthStep(dt);
 
     for (const f of G.fx) f.t += dt;
     G.fx = G.fx.filter((f) => f.t < (f.life || 0.8));
@@ -1248,6 +1265,7 @@
 
   function newDay() {
     expandBounds();
+    G.wave = newWave(G.day, 4);
     if (G.budget) { showUpgrade([]); return; }
     G.res.cable += DAILY_CABLE;
     const cards = deliveries();
@@ -1420,10 +1438,10 @@
       v: 4, map: G.map.id, W: G.W, H: G.H, water, mount, deco, guard, targetHit: G.targetHit,
       edges: allEdges().map((e) => { const t = tripOf.get(e); return [e.a, e.b, e.kind, e.lvl, e.run, t ? t.left : -1, t ? t.lock : 0, e.trips || 0]; }),
       runs: [...G.runs],
-      towns: G.towns.map((t) => [t.i, t.bornDay, t.dark, t.home ? 1 : 0, t.parent ? G.towns.indexOf(t.parent) : -1]), nextHome: G.nextHome, peakStreak: G.peakStreak, lastPeak: G.lastPeak, budget: G.budget, money: G.money, spent: G.spent, dayStartMoney: G.dayStartMoney, dayStartSpent: G.dayStartSpent,
+      towns: G.towns.map((t) => [t.i, t.bornDay, t.dark, t.home ? 1 : 0, t.parent ? G.towns.indexOf(t.parent) : -1]), wave: G.wave, peakStreak: G.peakStreak, lastPeak: G.lastPeak, budget: G.budget, money: G.money, spent: G.spent, dayStartMoney: G.dayStartMoney, dayStartSpent: G.dayStartSpent,
       gens: G.gens.map((g) => [g.type, g.i, g.soc]),
       res: G.res, owned: G.owned, time: G.time, day: G.day, dayT: G.dayT, score: G.score,
-      bounds: G.bounds, nextTown: G.nextTown, wind: G.wind, windTarget: G.windTarget, speed: G.speed, nextId: G.nextId,
+      bounds: G.bounds, wind: G.wind, windTarget: G.windTarget, speed: G.speed, nextId: G.nextId,
     };
     try { localStorage.setItem(SAVE_KEY, JSON.stringify(data)); } catch (e) { /* storage unavailable */ }
   }
@@ -1440,7 +1458,7 @@
     for (const i of data.guard) G.guard[i] = 1;
     Object.assign(G, {
       targetHit: !!data.targetHit, time: data.time, day: data.day, dayT: data.dayT, score: data.score, bounds: data.bounds,
-      nextTown: data.nextTown, wind: data.wind, windTarget: data.windTarget, speed: data.speed || 1, nextId: data.nextId,
+      wind: data.wind, windTarget: data.windTarget, speed: data.speed || 1, nextId: data.nextId,
     });
     Object.assign(G.res, data.res);
     G.owned = data.owned || {};
@@ -1457,7 +1475,7 @@
       G.towns.push(t);
     }
     data.towns.forEach((row, k) => { if (row[4] >= 0 && G.towns[row[4]]) G.towns[k].parent = G.towns[row[4]]; });
-    Object.assign(G, { nextHome: data.nextHome || 5, peakStreak: data.peakStreak || 0, lastPeak: data.lastPeak || null, budget: !!data.budget, money: data.money || 0, spent: data.spent || 0, dayStartMoney: data.dayStartMoney, dayStartSpent: data.dayStartSpent || 0 });
+    Object.assign(G, { wave: data.wave || newWave(data.day || 1, 4), peakStreak: data.peakStreak || 0, lastPeak: data.lastPeak || null, budget: !!data.budget, money: data.money || 0, spent: data.spent || 0, dayStartMoney: data.dayStartMoney, dayStartSpent: data.dayStartSpent || 0 });
     for (const [type, i, soc] of data.gens) {
       const g = { id: G.nextId++, type, i, born: -99, out: 0, rate: 0, ang: 0, soc, site: siteFactor(type, i) };
       G.occ[i] = { kind: 'gen', g };
