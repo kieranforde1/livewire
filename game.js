@@ -339,7 +339,7 @@
     return seen;
   }
 
-  function siteOk(i) { return i >= 0 && !rough(i) && !G.occ[i] && !nearOcc(i, 1); }
+  function siteOk(i) { return i >= 0 && !rough(i) && !G.occ[i]; }
   function spawnTown(first, at) {
     const B = G.bounds;
     if (at !== undefined && at !== null && siteOk(at)) return placeTown(at);
@@ -3214,7 +3214,7 @@
   const TIPS = [
     {
       id: 'place', pause: true,
-      text: `This town needs power. Drag Coal from the toolbar onto a green tile by the water, over ${COAL_CLEAR} tiles from the town.`,
+      text: `This town needs power. Drag Coal from the toolbar onto the map. Drop it on a green tile: by water, over ${COAL_CLEAR} tiles from the town.`,
       ready: () => G.time > 0.3 || G.paused,
       until: () => G.gens.length > 0,
       hl: () => G.towns.slice(0, 1).map((t) => ({ x: tx(t.i) + 0.5, y: ty(t.i) + 0.5, r: 1 })),
