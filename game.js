@@ -53,7 +53,7 @@
   const SOLVE_EVERY = 0.2;
   const COAL_CLEAR = 2;         // coal plants stay more than this many tiles from a town
   const START_CABLE = 40;
-  const DAILY_CABLE = 38;
+  const DAILY_CABLE = 26;
   const GEN = {
     coal: { max: 8, name: 'coal plant', plural: 'coal plants' },
     solar: { max: 7, name: 'solar farm', plural: 'solar farms' },
@@ -339,8 +339,10 @@
     return seen;
   }
 
-  function spawnTown(first) {
+  function siteOk(i) { return i >= 0 && !rough(i) && !G.occ[i] && !nearOcc(i, 1); }
+  function spawnTown(first, at) {
     const B = G.bounds;
+    if (at !== undefined && at !== null && siteOk(at)) return placeTown(at);
     const spare = G.res.sea + G.res.under > 0;
     const reach = first || spare ? null : reachableLand();
     const mx = (B.x0 + B.x1) / 2, my = (B.y0 + B.y1) / 2;
@@ -361,6 +363,19 @@
       if (score > bestScore) { bestScore = score; best = i; }
     }
     if (best < 0) return null;
+    return placeTown(best);
+  }
+  // pick a site without building, for tomorrow's town
+  function planTown() {
+    const t = spawnTown(false);
+    if (!t) return null;
+    G.towns = G.towns.filter((x) => x !== t);
+    G.occ[t.i] = null;
+    G.nextId--;
+    graphChanged();
+    return t.i;
+  }
+  function placeTown(best) {
     const t = { id: G.nextId++, i: best, bornDay: G.day, born: G.time, need: 0, served: 0, draw: 0, lit: 0, dark: 0, grid: -1 };
     G.occ[best] = { kind: 'town', t };
     G.deco[best] = 0;
@@ -430,6 +445,12 @@
     return { homes: Math.min(8, 3 + Math.floor(day / 2)), towns, gap: delay, left: WAVE_LEN + delay };
   }
   function growthStep(dt) {
+    // after the evening peak, mark where tomorrow's town will go
+    if (G.plan === undefined) G.plan = null;
+    if (G.plan === null && G.dayT > 46 && newWave(G.day + 1, 0).towns > 0) {
+      G.plan = planTown();
+      if (G.plan !== null) toast('A new town will appear at the marked spot tomorrow.');
+    }
     const w = G.wave;
     if (!w || w.left <= 0) return;
     w.left -= dt;
@@ -438,10 +459,11 @@
     if (w.gap > 0) return;
     const n = w.homes + w.towns;
     // a town lands first, then homes; if nothing can grow yet, try again shortly
-    const made = w.towns > 0 ? spawnTown(false) : spawnHome();
+    const made = w.towns > 0 ? spawnTown(false, G.plan) : spawnHome();
+    if (made && w.towns > 0) G.plan = null;
     if (made) {
       if (w.towns > 0) w.towns--; else w.homes--;
-      if (w.towns === 0 && made.home === undefined && G.day > 1) toast('A new town has appeared.');
+
       w.gap = (WAVE_LEN / (n + 1)) * rnd(0.6, 1.2);
     } else {
       if (w.towns > 0) w.towns--; // no room for a town: drop it rather than stall
@@ -1198,7 +1220,7 @@
 
   function deliveries() {
     const d = G.day, m = G.map, out = [];
-    const n = 2 + Math.floor((d - 1) / 2);
+    const n = 1 + Math.floor(d / 3);
     for (let k = 0; k < n; k++) {
       const opts = [['coal', Math.max(0.12, 0.75 - 0.09 * (d - 1))]];
       if (d >= m.solarDay) opts.push(['solar', 0.5]);
@@ -1438,7 +1460,7 @@
       v: 4, map: G.map.id, W: G.W, H: G.H, water, mount, deco, guard, targetHit: G.targetHit,
       edges: allEdges().map((e) => { const t = tripOf.get(e); return [e.a, e.b, e.kind, e.lvl, e.run, t ? t.left : -1, t ? t.lock : 0, e.trips || 0]; }),
       runs: [...G.runs],
-      towns: G.towns.map((t) => [t.i, t.bornDay, t.dark, t.home ? 1 : 0, t.parent ? G.towns.indexOf(t.parent) : -1]), wave: G.wave, peakStreak: G.peakStreak, lastPeak: G.lastPeak, budget: G.budget, money: G.money, spent: G.spent, dayStartMoney: G.dayStartMoney, dayStartSpent: G.dayStartSpent,
+      towns: G.towns.map((t) => [t.i, t.bornDay, t.dark, t.home ? 1 : 0, t.parent ? G.towns.indexOf(t.parent) : -1]), wave: G.wave, plan: G.plan, peakStreak: G.peakStreak, lastPeak: G.lastPeak, budget: G.budget, money: G.money, spent: G.spent, dayStartMoney: G.dayStartMoney, dayStartSpent: G.dayStartSpent,
       gens: G.gens.map((g) => [g.type, g.i, g.soc]),
       res: G.res, owned: G.owned, time: G.time, day: G.day, dayT: G.dayT, score: G.score,
       bounds: G.bounds, wind: G.wind, windTarget: G.windTarget, speed: G.speed, nextId: G.nextId,
@@ -1475,7 +1497,7 @@
       G.towns.push(t);
     }
     data.towns.forEach((row, k) => { if (row[4] >= 0 && G.towns[row[4]]) G.towns[k].parent = G.towns[row[4]]; });
-    Object.assign(G, { wave: data.wave || newWave(data.day || 1, 4), peakStreak: data.peakStreak || 0, lastPeak: data.lastPeak || null, budget: !!data.budget, money: data.money || 0, spent: data.spent || 0, dayStartMoney: data.dayStartMoney, dayStartSpent: data.dayStartSpent || 0 });
+    Object.assign(G, { wave: data.wave || newWave(data.day || 1, 4), plan: data.plan ?? null, peakStreak: data.peakStreak || 0, lastPeak: data.lastPeak || null, budget: !!data.budget, money: data.money || 0, spent: data.spent || 0, dayStartMoney: data.dayStartMoney, dayStartSpent: data.dayStartSpent || 0 });
     for (const [type, i, soc] of data.gens) {
       const g = { id: G.nextId++, type, i, born: -99, out: 0, rate: 0, ang: 0, soc, site: siteFactor(type, i) };
       G.occ[i] = { kind: 'gen', g };
@@ -2002,6 +2024,7 @@
     for (const g of G.gens) drawGen(g);
     for (const t of G.towns) if (!t.home) drawTown(t);
     for (const t of G.towns) if (t.home) drawTown(t);
+    drawPlan();
     drawTrips();
 
     // effects
@@ -2509,6 +2532,22 @@
     const flicker = h.served < 0.995 && h.lit > 0.2 && Math.sin(G.time * 11 + h.id) > 0.9;
     ctx.fillStyle = h.lit > 0.5 && !flicker ? PAL.lit : PAL.unlit;
     ctx.fillRect(cx - w * 0.17, cy + w * 0.05, w * 0.34, w * 0.3);
+  }
+
+  // where tomorrow's town will appear
+  function drawPlan() {
+    if (G.plan === null || G.plan === undefined || G.occ[G.plan]) return;
+    const s = cam.s;
+    const cx = sx(tx(G.plan) + 0.5), cy = sy(ty(G.plan) + 0.5);
+    const pulse = 0.5 + 0.5 * Math.sin(G.time * 2.5);
+    ctx.save();
+    ctx.setLineDash([s * 0.18, s * 0.14]);
+    ctx.lineDashOffset = -G.time * s * 0.3;
+    ctx.strokeStyle = rgba(WARM, 0.45 + 0.4 * pulse);
+    ctx.lineWidth = Math.max(1.5, s * 0.07);
+    ctx.beginPath(); ctx.arc(cx, cy, s * 0.62, 0, Math.PI * 2); ctx.stroke();
+    ctx.restore();
+    if (s > 14) drawLabel(cx, cy - s * 0.7, 'Town tomorrow', PAL.lit);
   }
 
   function drawTown(t) {
