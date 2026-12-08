@@ -8,7 +8,7 @@ Build a power grid and keep every town's lights on. Place power stations, run ca
 
 - You choose where power stations go: drag one from the toolbar onto the map, and it cables itself to a nearby grid. New ones arrive each day: coal early on, then more solar and wind.
 - Each kind of station has places it does best. Coal needs water beside it for cooling and has to be more than 2 tiles from a town. Wind does best by hills or on the coast and poorly on flat land inland. Solar wants open land, away from hills and buildings. While you place one, the land is tinted green or red and a label shows the site's rating. Good sites are often far from towns, so long lines become the puzzle.
-- Towns grow. New homes keep appearing next to them, each needing a short cable. A home left without power gives up, and its town's timer jumps.
+- Towns grow each morning, then stop for the rest of the day so there's time to plan. Each new home needs a short cable, and a home left without power gives up. After the evening peak, a dashed ring marks where tomorrow's new town will appear.
 - Power flows through every cable it can reach, all at once, and splits the way current really does. Shorter routes and thicker cables carry more.
 - One strand of cable carries 5 MW. Draw along a cable again to add a strand, up to 3. Busy cables waste power as heat.
 - A cable that stays overloaded trips its breaker. Its power moves straight onto the other cables, which can trip too, so one weak line can black out a whole area. Breakers lock for a few seconds, and a cable that trips badly or repeatedly burns out. Press and hold a cable to see what would happen if it failed: which other cables would overload, the order a cascade would trip them in, and which towns would lose power.
