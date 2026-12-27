@@ -2856,7 +2856,7 @@
   });
   // First time through there's only one map, so skip the chooser and go straight in.
   $('#btnNew').addEventListener('click', () => { if (getProgress().unlocked <= 1) { closeScreen(); startNew(MAPS[0]); } else showMaps('sTitle'); });
-  $('#btnContinue').addEventListener('click', () => { if (load()) { tut = null; inspect = null; coach(null); closeScreen(); showHud(true); } else showMaps('sTitle'); });
+  $('#btnContinue').addEventListener('click', () => { if (load()) { tut = null; inspect = null; mechCur = null; coach(null); closeScreen(); showHud(true); } else showMaps('sTitle'); });
   $('#btnAgain').addEventListener('click', () => { closeScreen(); startNew(G.map); });
 
   let mapsReturn = null;
@@ -2909,6 +2909,7 @@
     newGame(map || MAPS[0]);
     save();
     inspect = null;
+    mechCur = null;
     coach(null);
     if (startTutorial()) return;
     let seen = false;
@@ -3104,7 +3105,7 @@
     G.paused = whatIf.wasPaused;
     whatIf = null;
     hudCache = '';
-    if (tut && tut.cur) showTipCard(tut.cur); else coach(null);
+    restoreCard();
   }
 
   function drawWhatIf() {
@@ -3203,7 +3204,7 @@
     G.paused = inspect.wasPaused;
     inspect = null;
     hudCache = '';
-    if (tut && tut.cur) showTipCard(tut.cur); else coach(null);
+    restoreCard();
   }
   function drawInspect() {
     if (!inspect) return;
@@ -3281,7 +3282,7 @@
     },
   ];
   // One-off cards the first time each new mechanic shows up, on any map.
-  let mechCur = null;
+  let mechCur = null; // the card showing now: { id, text }
   let pendingMech = null;
   let mechSeen = {};
   try { mechSeen = JSON.parse(localStorage.getItem(MECH_KEY) || '{}'); } catch (e) { /* storage unavailable */ }
@@ -3291,11 +3292,20 @@
     if (inspect || modal || (tut && (tut.cur || !tut.done.has('flow')))) return false;
     mechSeen[id] = 1;
     try { localStorage.setItem(MECH_KEY, JSON.stringify(mechSeen)); } catch (e) { /* storage unavailable */ }
-    mechCur = id;
+    mechCur = { id, text };
     G.paused = true;
     hudCache = '';
-    coach(text, 'Got it', () => { mechCur = null; G.paused = false; hudCache = ''; coach(null); });
+    showMechCard();
     return true;
+  }
+  function showMechCard() {
+    coach(mechCur.text, 'Got it', () => { mechCur = null; G.paused = false; hudCache = ''; coach(null); });
+  }
+  // Looking at a town or a cable borrows the card, so put back what it covered.
+  function restoreCard() {
+    if (tut && tut.cur) showTipCard(tut.cur);
+    else if (mechCur) showMechCard();
+    else coach(null);
   }
   function startTutorial() {
     let finished = false;
