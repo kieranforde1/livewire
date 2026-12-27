@@ -2919,13 +2919,26 @@
     if (!s || s.v !== 4 || !(s.score >= 1)) { start(); return; }
     const saved = MAPS.find((m) => m.id === s.map) || MAPS[0];
     const back = modal;
-    $('#newText').textContent = `This will replace your saved game in ${saved.name}. You’re on day ${s.day}, with ${fmt(s.score)} MWh delivered.`;
+    $('#newText').textContent = `This will replace your saved game in ${saved.name}. You’re on day ${s.day}, with ${fmt(s.score)} MWh delivered. Your best score is kept.`;
     $('#btnNewYes').onclick = start;
     $('#btnNewNo').onclick = () => openScreen(back);
     openScreen('sNew');
   }
 
+  // Leaving a game early still counts towards that map's best score.
+  function keepBest() {
+    try {
+      const s = JSON.parse(localStorage.getItem(SAVE_KEY) || 'null');
+      if (!s || s.v !== 4 || !(s.score >= 1)) return;
+      const p = getProgress();
+      const id = s.map || MAPS[0].id;
+      p.best[id] = Math.max(p.best[id] || 0, Math.floor(s.score));
+      setProgress(p);
+    } catch (e) { /* storage unavailable */ }
+  }
+
   function startNew(map) {
+    keepBest();
     try { localStorage.removeItem(SAVE_KEY); } catch (e) { /* storage unavailable */ }
     showHud(true);
     newGame(map || MAPS[0]);
