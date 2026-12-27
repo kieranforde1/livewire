@@ -1332,7 +1332,7 @@
     $('#tgText').textContent = `You delivered ${fmt(G.map.target)} MWh in ${G.map.name}. Next up: ${next.name}. ${next.blurb}`;
     const go = $('#btnTgNext');
     go.textContent = `Play ${next.name}`;
-    go.onclick = () => { save(); closeScreen(); startNew(next); };
+    go.onclick = () => { save(); askNew(next); };
     openScreen('sTarget');
   }
 
@@ -2840,7 +2840,7 @@
   el.btnSpeed.addEventListener('click', () => { if (!G) return; G.speed = G.speed >= 3 ? 1 : G.speed + 1; hudCache = ''; });
   $('#btnMenu').addEventListener('click', () => { if (!G) return; save(); openScreen('sMenu'); });
   $('#btnResume').addEventListener('click', () => closeScreen());
-  $('#btnRestart').addEventListener('click', () => { closeScreen(); startNew(G.map); });
+  $('#btnRestart').addEventListener('click', () => askNew(G.map));
   $('#btnMenuMaps').addEventListener('click', () => { save(); showMaps('sMenu'); });
   el.btnFit.addEventListener('click', () => { user.zoom = 1; user.px = 0; user.py = 0; hudCache = ''; });
   el.btnUndo.addEventListener('click', () => { if (G) undo(); });
@@ -2863,7 +2863,7 @@
     if (helpReturn) openScreen(helpReturn); else closeScreen();
   });
   // First time through there's only one map, so skip the chooser and go straight in.
-  $('#btnNew').addEventListener('click', () => { if (getProgress().unlocked <= 1) { closeScreen(); startNew(MAPS[0]); } else showMaps('sTitle'); });
+  $('#btnNew').addEventListener('click', () => { if (getProgress().unlocked <= 1) askNew(MAPS[0]); else showMaps('sTitle'); });
   $('#btnContinue').addEventListener('click', () => { if (load()) { tut = null; inspect = null; mechCur = null; coach(null); closeScreen(); showHud(true); if (G.offer) showUpgrade(); } else showMaps('sTitle'); });
   $('#btnAgain').addEventListener('click', () => { closeScreen(); startNew(G.map); });
 
@@ -2884,7 +2884,7 @@
         : `Target ${fmt(m.target)} MWh${best ? ` · Best ${fmt(best)}` : ''}`;
       btn.innerHTML = `<span class="mapnum">${locked ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>' : i + 1}</span>`
         + `<span class="maptext"><b>${m.name}</b><small>${m.blurb}</small><em>${status}</em></span>`;
-      if (!locked) btn.addEventListener('click', () => { closeScreen(); startNew(m); });
+      if (!locked) btn.addEventListener('click', () => askNew(m));
       list.appendChild(btn);
     });
     openScreen('sMaps');
@@ -2909,6 +2909,20 @@
     el.bottom.hidden = !on;
     measure();
     camSnap = true;
+  }
+
+  // Starting a game replaces the saved one, so check first if there's one to lose.
+  function askNew(map) {
+    let s = null;
+    try { s = JSON.parse(localStorage.getItem(SAVE_KEY) || 'null'); } catch (e) { /* storage unavailable */ }
+    const start = () => { closeScreen(); startNew(map); };
+    if (!s || s.v !== 4 || !(s.score >= 1)) { start(); return; }
+    const saved = MAPS.find((m) => m.id === s.map) || MAPS[0];
+    const back = modal;
+    $('#newText').textContent = `This will replace your saved game in ${saved.name}. You’re on day ${s.day}, with ${fmt(s.score)} MWh delivered.`;
+    $('#btnNewYes').onclick = start;
+    $('#btnNewNo').onclick = () => openScreen(back);
+    openScreen('sNew');
   }
 
   function startNew(map) {
