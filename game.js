@@ -1297,6 +1297,7 @@
   }
 
   function newDay() {
+    G.offer = null;
     expandBounds();
     G.wave = newWave(G.day, 4);
     if (G.budget) { showUpgrade([]); return; }
@@ -1417,8 +1418,7 @@
     return parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}` : parts[0] || '';
   }
 
-  function showUpgrade(cards) {
-    $('#upTitle').textContent = `Day ${G.day}`;
+  function upgradeText(cards) {
     const lp = G.lastPeak;
     const peakLine = !lp ? '' : lp.held
       ? `Last night’s peak held${lp.streak > 1 ? ` (${lp.streak} nights running)` : ''}: +${G.budget ? money(lp.bonus) : `${lp.bonus} cable`}. `
@@ -1427,13 +1427,20 @@
       const earned = G.money - (G.dayStartMoney === undefined ? MONEY_START : G.dayStartMoney) + (G.spent - (G.dayStartSpent || 0));
       G.dayStartMoney = G.money;
       G.dayStartSpent = G.spent;
-      $('#upText').textContent = `${peakLine}You earned ${money(earned)} after fuel and have ${money(G.money)}. Pick one upgrade.`;
-    } else {
-      $('#upText').textContent = `${peakLine}You get ${DAILY_CABLE} more cable${cards && cards.length ? ` and ${listCards(cards)}` : ''}. Pick one upgrade.`;
+      return `${peakLine}You earned ${money(earned)} after fuel and have ${money(G.money)}. Pick one upgrade.`;
     }
+    return `${peakLine}You get ${DAILY_CABLE} more cable${cards && cards.length ? ` and ${listCards(cards)}` : ''}. Pick one upgrade.`;
+  }
+
+  // Kept in the save until you pick, so closing the game here doesn't lose the upgrade.
+  function showUpgrade(cards) {
+    if (!G.offer) G.offer = { keys: pickUpgrades(), cards: cards || [], text: upgradeText(cards) };
+    cards = G.offer.cards;
+    $('#upTitle').textContent = `Day ${G.day}`;
+    $('#upText').textContent = G.offer.text;
     const box = $('#choices');
     box.innerHTML = '';
-    for (const k of pickUpgrades()) {
+    for (const k of G.offer.keys) {
       const u = UPGRADES[k];
       const btn = document.createElement('button');
       btn.className = 'choice';
@@ -1441,6 +1448,7 @@
       btn.addEventListener('click', () => {
         if (k === 'grant') G.money += u.n; else gain(k, u.n);
         G.owned[k] = true;
+        G.offer = null;
         hudCache = '';
         closeScreen();
         measure();
@@ -1474,7 +1482,7 @@
       towns: G.towns.map((t) => [t.i, t.bornDay, t.dark, t.home ? 1 : 0, t.parent ? G.towns.indexOf(t.parent) : -1]), wave: G.wave, plan: G.plan, peakStreak: G.peakStreak, lastPeak: G.lastPeak, budget: G.budget, money: G.money, spent: G.spent, dayStartMoney: G.dayStartMoney, dayStartSpent: G.dayStartSpent,
       gens: G.gens.map((g) => [g.type, g.i, g.soc]),
       res: G.res, owned: G.owned, time: G.time, day: G.day, dayT: G.dayT, score: G.score,
-      bounds: G.bounds, wind: G.wind, windTarget: G.windTarget, speed: G.speed, nextId: G.nextId,
+      bounds: G.bounds, wind: G.wind, windTarget: G.windTarget, speed: G.speed, nextId: G.nextId, offer: G.offer,
     };
     try { localStorage.setItem(SAVE_KEY, JSON.stringify(data)); } catch (e) { /* storage unavailable */ }
   }
@@ -1491,7 +1499,7 @@
     for (const i of data.guard) G.guard[i] = 1;
     Object.assign(G, {
       targetHit: !!data.targetHit, time: data.time, day: data.day, dayT: data.dayT, score: data.score, bounds: data.bounds,
-      wind: data.wind, windTarget: data.windTarget, speed: data.speed || 1, nextId: data.nextId,
+      wind: data.wind, windTarget: data.windTarget, speed: data.speed || 1, nextId: data.nextId, offer: data.offer || null,
     });
     Object.assign(G.res, data.res);
     G.owned = data.owned || {};
@@ -2856,7 +2864,7 @@
   });
   // First time through there's only one map, so skip the chooser and go straight in.
   $('#btnNew').addEventListener('click', () => { if (getProgress().unlocked <= 1) { closeScreen(); startNew(MAPS[0]); } else showMaps('sTitle'); });
-  $('#btnContinue').addEventListener('click', () => { if (load()) { tut = null; inspect = null; mechCur = null; coach(null); closeScreen(); showHud(true); } else showMaps('sTitle'); });
+  $('#btnContinue').addEventListener('click', () => { if (load()) { tut = null; inspect = null; mechCur = null; coach(null); closeScreen(); showHud(true); if (G.offer) showUpgrade(); } else showMaps('sTitle'); });
   $('#btnAgain').addEventListener('click', () => { closeScreen(); startNew(G.map); });
 
   let mapsReturn = null;
