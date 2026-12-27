@@ -1281,7 +1281,7 @@
       G.peakStreak = held ? G.peakStreak + 1 : 0;
       G.peaksHeld = (G.peaksHeld || 0) + (held ? 1 : 0);
       const bonus = held ? (G.budget ? 40 + 10 * Math.min(4, G.peakStreak - 1) : PEAK_BONUS + Math.min(4, G.peakStreak - 1)) : 0;
-      if (G.budget) G.money += bonus; else G.res.cable += bonus;
+      if (G.budget) G.money += bonus; else gain('cable', bonus);
       G.lastPeak = { held, min: G.peak.min, bonus, streak: G.peakStreak };
       G.peak = null;
       hudCache = '';
@@ -1300,9 +1300,9 @@
     expandBounds();
     G.wave = newWave(G.day, 4);
     if (G.budget) { showUpgrade([]); return; }
-    G.res.cable += DAILY_CABLE;
+    gain('cable', DAILY_CABLE);
     const cards = deliveries();
-    for (const k of cards) G.res[k]++;
+    for (const k of cards) gain(k, 1);
     showUpgrade(cards);
   }
 
@@ -1350,7 +1350,7 @@
     sfx('cascade');
     setTimeout(() => {
       if (G !== game) return;
-      $('#overWhy').textContent = t.grid < 0
+      $('#overWhy').textContent = t.grid < 0 && !t.wasLit
         ? `A town was never connected.`
         : `A town went without power for too long.`;
       $('#overScore').textContent = fmt(score);
@@ -1439,7 +1439,7 @@
       btn.className = 'choice';
       btn.innerHTML = `${ICON[k]}<span>${u.label}</span><small>${u.note}</small>`;
       btn.addEventListener('click', () => {
-        if (k === 'grant') G.money += u.n; else G.res[k] += u.n;
+        if (k === 'grant') G.money += u.n; else gain(k, u.n);
         G.owned[k] = true;
         hudCache = '';
         closeScreen();
@@ -1533,6 +1533,13 @@
       edges: allEdges().map((e) => [e, e.lvl]),
       runs: [...G.runs], res: { ...G.res }, spent: G.spent, gens: G.gens.slice(), guard: G.guard.slice(),
     };
+  }
+  // Anything given to the player also goes into the undo snapshots, so undoing
+  // something from before a delivery doesn't take the delivery away.
+  function gain(k, n) {
+    G.res[k] += n;
+    for (const s of undoStack) s.res[k] += n;
+    if (pendingSnap) pendingSnap.res[k] += n;
   }
   function commitUndo() {
     if (pendingSnap && pendingSnap.uver !== G.uver) {
@@ -2849,7 +2856,7 @@
   });
   // First time through there's only one map, so skip the chooser and go straight in.
   $('#btnNew').addEventListener('click', () => { if (getProgress().unlocked <= 1) { closeScreen(); startNew(MAPS[0]); } else showMaps('sTitle'); });
-  $('#btnContinue').addEventListener('click', () => { if (load()) { tut = null; inspect = null; coach(null); closeScreen(); showHud(true); } else showMaps('sTitle'); });
+  $('#btnContinue').addEventListener('click', () => { if (load()) { tut = null; inspect = null; mechCur = null; coach(null); closeScreen(); showHud(true); } else showMaps('sTitle'); });
   $('#btnAgain').addEventListener('click', () => { closeScreen(); startNew(G.map); });
 
   let mapsReturn = null;
@@ -2902,6 +2909,7 @@
     newGame(map || MAPS[0]);
     save();
     inspect = null;
+    mechCur = null;
     coach(null);
     if (startTutorial()) return;
     let seen = false;
@@ -3097,7 +3105,7 @@
     G.paused = whatIf.wasPaused;
     whatIf = null;
     hudCache = '';
-    if (tut && tut.cur) showTipCard(tut.cur); else coach(null);
+    restoreCard();
   }
 
   function drawWhatIf() {
@@ -3196,7 +3204,7 @@
     G.paused = inspect.wasPaused;
     inspect = null;
     hudCache = '';
-    if (tut && tut.cur) showTipCard(tut.cur); else coach(null);
+    restoreCard();
   }
   function drawInspect() {
     if (!inspect) return;
@@ -3274,7 +3282,7 @@
     },
   ];
   // One-off cards the first time each new mechanic shows up, on any map.
-  let mechCur = null;
+  let mechCur = null; // the card showing now: { id, text }
   let pendingMech = null;
   let mechSeen = {};
   try { mechSeen = JSON.parse(localStorage.getItem(MECH_KEY) || '{}'); } catch (e) { /* storage unavailable */ }
@@ -3284,11 +3292,20 @@
     if (inspect || modal || (tut && (tut.cur || !tut.done.has('flow')))) return false;
     mechSeen[id] = 1;
     try { localStorage.setItem(MECH_KEY, JSON.stringify(mechSeen)); } catch (e) { /* storage unavailable */ }
-    mechCur = id;
+    mechCur = { id, text };
     G.paused = true;
     hudCache = '';
-    coach(text, 'Got it', () => { mechCur = null; G.paused = false; hudCache = ''; coach(null); });
+    showMechCard();
     return true;
+  }
+  function showMechCard() {
+    coach(mechCur.text, 'Got it', () => { mechCur = null; G.paused = false; hudCache = ''; coach(null); });
+  }
+  // Looking at a town or a cable borrows the card, so put back what it covered.
+  function restoreCard() {
+    if (tut && tut.cur) showTipCard(tut.cur);
+    else if (mechCur) showMechCard();
+    else coach(null);
   }
   function startTutorial() {
     let finished = false;
