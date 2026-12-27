@@ -1350,7 +1350,7 @@
     sfx('cascade');
     setTimeout(() => {
       if (G !== game) return;
-      $('#overWhy').textContent = t.grid < 0
+      $('#overWhy').textContent = t.grid < 0 && !t.wasLit
         ? `A town was never connected.`
         : `A town went without power for too long.`;
       $('#overScore').textContent = fmt(score);
