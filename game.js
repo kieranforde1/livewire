@@ -1281,7 +1281,7 @@
       G.peakStreak = held ? G.peakStreak + 1 : 0;
       G.peaksHeld = (G.peaksHeld || 0) + (held ? 1 : 0);
       const bonus = held ? (G.budget ? 40 + 10 * Math.min(4, G.peakStreak - 1) : PEAK_BONUS + Math.min(4, G.peakStreak - 1)) : 0;
-      if (G.budget) G.money += bonus; else G.res.cable += bonus;
+      if (G.budget) G.money += bonus; else gain('cable', bonus);
       G.lastPeak = { held, min: G.peak.min, bonus, streak: G.peakStreak };
       G.peak = null;
       hudCache = '';
@@ -1300,9 +1300,9 @@
     expandBounds();
     G.wave = newWave(G.day, 4);
     if (G.budget) { showUpgrade([]); return; }
-    G.res.cable += DAILY_CABLE;
+    gain('cable', DAILY_CABLE);
     const cards = deliveries();
-    for (const k of cards) G.res[k]++;
+    for (const k of cards) gain(k, 1);
     showUpgrade(cards);
   }
 
@@ -1439,7 +1439,7 @@
       btn.className = 'choice';
       btn.innerHTML = `${ICON[k]}<span>${u.label}</span><small>${u.note}</small>`;
       btn.addEventListener('click', () => {
-        if (k === 'grant') G.money += u.n; else G.res[k] += u.n;
+        if (k === 'grant') G.money += u.n; else gain(k, u.n);
         G.owned[k] = true;
         hudCache = '';
         closeScreen();
@@ -1533,6 +1533,13 @@
       edges: allEdges().map((e) => [e, e.lvl]),
       runs: [...G.runs], res: { ...G.res }, spent: G.spent, gens: G.gens.slice(), guard: G.guard.slice(),
     };
+  }
+  // Anything given to the player also goes into the undo snapshots, so undoing
+  // something from before a delivery doesn't take the delivery away.
+  function gain(k, n) {
+    G.res[k] += n;
+    for (const s of undoStack) s.res[k] += n;
+    if (pendingSnap) pendingSnap.res[k] += n;
   }
   function commitUndo() {
     if (pendingSnap && pendingSnap.uver !== G.uver) {
