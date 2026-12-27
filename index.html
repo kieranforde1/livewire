@@ -129,8 +129,8 @@
   .tool.active { background: var(--paper); color: var(--ink); }
   .tool:disabled { opacity: .35; }
   .tool .count { position: absolute; top: 3px; right: 5px; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px;
-    background: var(--accent); color: #fff; font-size: 11px; line-height: 18px; font-weight: 700; font-variant-numeric: tabular-nums; }
-  .tool .count.zero { background: #555862; }
+    background: var(--accent); color: var(--ink); font-size: 11px; line-height: 18px; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .tool .count.zero { background: #555862; color: #fff; }
   .tool.flash .count { animation: flash .5s 2; }
   @keyframes flash { 50% { transform: scale(1.35); background: #ff2d2d; } }
 
@@ -289,9 +289,9 @@
   </div>
 </div>
 
-<div id="toast"></div>
+<div id="toast" role="status"></div>
 <div id="coach" hidden>
-  <p id="coachText"></p>
+  <p id="coachText" aria-live="polite"></p>
   <div class="coach-row">
     <button class="coach-skip" id="coachSkip" hidden>Skip tips</button>
     <button class="btn" id="coachBtn" hidden></button>
